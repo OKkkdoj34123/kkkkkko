@@ -162,7 +162,9 @@ npm install && npm start
 仓库已内置 `.github/workflows/pages.yml`，推送到 `main` 后自动构建并发布到
 `https://OKkkdoj34123.github.io/kkkkkko/`。
 
-**首次启用**：仓库 `Settings → Pages → Build and deployment → Source` 选择 **GitHub Actions**，然后重新运行一次 workflow（或再推送一次提交）。
+**线上地址**：https://okkkdoj34123.github.io/kkkkkko/
+
+推送到 `main` 即自动构建发布，无需手动操作。若 Fork 后要发布到自己的站点，请在 `Settings → Pages → Source` 选择 **GitHub Actions**，并把 `pages.yml` 里两处 `kkkkkko` 改成自己的仓库名。
 
 部署流程做三件事：
 
