@@ -157,6 +157,29 @@ npm install && npm start
 
 后端依赖 Supabase 中的 `tokens`、`tasks`、`logs` 等表；空库启动不会报错，但接口会返回错误。
 
+### 5. GitHub Pages（纯静态）
+
+仓库已内置 `.github/workflows/pages.yml`，推送到 `main` 后自动构建并发布到
+`https://OKkkdoj34123.github.io/kkkkkko/`。
+
+**首次启用**：仓库 `Settings → Pages → Build and deployment → Source` 选择 **GitHub Actions**，然后重新运行一次 workflow（或再推送一次提交）。
+
+部署流程做三件事：
+
+| 步骤 | 说明 |
+| --- | --- |
+| `vite build --base=/kkkkkko/` | 子路径部署，资源引用带仓库名前缀 |
+| `node scripts/prepare-pages.mjs /kkkkkko/` | 重写模板中 150+ 处 `/icons/`、`/team/` 等绝对路径 |
+| 复制 `404.html` | history 路由直接刷新子页面时由 SPA 接管 |
+
+**能力边界**：Pages 只托管静态文件，**没有 `/api` 代理**。
+
+- 可用：手动输入 / bin 文件导入 Token、WebSocket 直连、任务面板、排行与军团视图
+- 不可用：微信扫码登录、手机号验证码登录（依赖 `/api/weixin*`、`/api/hortor-ucenter`）
+- 若需要完整功能，请用 Cloudflare Pages 或 Docker 方案
+
+> 修改仓库名时，需同步修改 `.github/workflows/pages.yml` 中两处 `--base=/kkkkkko/` 与 `prepare-pages.mjs /kkkkkko/`。
+
 ## 第三方资源说明
 
 以下内容来自游戏客户端，**版权归原权利人所有，不在本仓库的 LICENSE 覆盖范围内**：

@@ -1,5 +1,22 @@
 # 更新日志
 
+## [2.2.0] - 2026-12-10
+
+### 安全
+
+- **调试接口加固**：`/api/debug/ws-test` 与 `/api/debug/real-token` 原先注册在 API Key 中间件之前，可被未授权调用并触发真实账号连接。现改为默认关闭（`ENABLE_DEBUG=true` 才启用），且必须携带与 `/api` 其余路由一致的 API Key。
+
+### 部署
+
+- **GitHub Pages 支持**：新增 `.github/workflows/pages.yml`，推送到 `main` 自动构建并发布到 `https://<user>.github.io/kkkkkko/`。
+- **子路径适配**：新增 `scripts/prepare-pages.mjs`，构建后重写模板中 74 处 `/icons/`、`/team/` 等绝对路径；构建使用 `--base=/kkkkkko/`。
+- **SPA 回退**：部署时复制 `index.html` 为 `404.html`，并为 Pages 生成 `.nojekyll`、剔除仅 Cloudflare 需要的 `_worker.js`。
+- **路由 base**：`createWebHistory()` 改为 `createWebHistory(import.meta.env.BASE_URL)`，根路径部署行为不变。
+
+### 修复
+
+- `index.html` 的 favicon 指向不存在的 `/vite.svg`，改为 `public/xiaoyugan.png`。
+
 ## [2.1.0] - 2026-12-10
 
 ### 仓库与发布工程

@@ -188,7 +188,8 @@ const my_routes = [
 ];
 
 const router = createRouter({
-  history: createWebHistory(),
+  // 跟随构建时的 base：根路径部署为 "/"，子路径部署（如 GitHub Pages）自动适配
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: my_routes,
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {

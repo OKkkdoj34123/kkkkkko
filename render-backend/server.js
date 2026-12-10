@@ -1431,8 +1431,18 @@ app.get("/health", (req, res) => {
   });
 });
 
+// 调试接口守卫：默认关闭，且必须携带与 /api 其余路由一致的 API Key。
+// 这两个端点会发起真实连接（real-token 会动用库中的账号），不能公开暴露。
+const debugGuard = [
+  (req, res, next) =>
+    process.env.ENABLE_DEBUG === "true"
+      ? next()
+      : res.status(404).json({ error: "Not Found" }),
+  createApiKeyMiddleware(),
+];
+
 // Debug endpoint: test WebSocket connectivity from this container
-app.get("/api/debug/ws-test", async (req, res) => {
+app.get("/api/debug/ws-test", debugGuard, async (req, res) => {
   const { WebSocket } = await import("ws");
   const dns = await import("dns");
   const target = "xxz-xyzw.hortorgames.com";
@@ -1480,7 +1490,7 @@ app.get("/api/debug/ws-test", async (req, res) => {
 });
 
 // Debug endpoint: use REAL token from Supabase, full GameClient flow
-app.get("/api/debug/real-token", async (req, res) => {
+app.get("/api/debug/real-token", debugGuard, async (req, res) => {
   const result = { steps: [] };
   try {
     result.steps.push({ step: "1.fetch_token", msg: "开始从 Supabase 拉 token" });
