@@ -1,0 +1,41 @@
+# 本地一键部署：前端（必需）+ 后端（可选 profile）
+# 用法：
+#   docker compose up -d --build                       # 仅前端
+#   docker compose --profile backend up -d --build      # 前端 + 后端
+# 提示：后端需要先填好 render-backend/.env（Supabase + API_KEY，端口用 3001）。
+#      启用后端后，取消 nginx.conf 里 `location /api/` 的注释并重建 web 镜像。
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: xyzw-helper-web:local
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  backend:
+    profiles: ["backend"]
+    build:
+      context: ./render-backend
+      dockerfile: Dockerfile
+    image: xyzw-helper-backend:local
+    env_file:
+      - ./render-backend/.env
+    environment:
+      PORT: "3001"
+      TZ: "Asia/Shanghai"
+    expose:
+      - "3001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

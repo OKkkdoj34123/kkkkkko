@@ -1,12 +1,26 @@
-FROM nginx:xyzw
+# 多阶段构建：Node 构建静态资源 -> nginx 托管
+# 修复原 docker/dockerfile 的 `FROM nginx:xyzw`（该镜像不存在）
 
-VOLUME /app/web
-COPY ./dist /app/web
-
-VOLUME /etc/nginx/conf.d
-COPY ./nginx.conf /etc/nginx/conf.d/default.conf
-
+FROM node:22-alpine AS build
 WORKDIR /app
+
+# 仅复制依赖清单，利用层缓存
+COPY package.json pnpm-lock.yaml ./
+COPY render-backend/package.json ./render-backend/package.json
+
+RUN corepack enable \
+ && corepack prepare pnpm@10.19.0 --activate \
+ && pnpm install --frozen-lockfile --ignore-scripts
+
+COPY . .
+RUN pnpm build
+
+FROM nginx:1.27-alpine
+WORKDIR /app
+
+# 静态产物 + 站点配置（含 /api 反代，见 nginx.conf）
+COPY --from=build /app/dist /app/web
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
