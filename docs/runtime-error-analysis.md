@@ -78,6 +78,8 @@ GET https://xxz-xyzw-res.hortorgames.com/data/da6870e190/config.json
 
 ## 6. 验证
 
+- 线上自检：`node scripts/verify-live-task-config.mjs 159b7a5224` —— 用截图里失败的那个服务器版本号跑真实解析，实际输出
+  `resolvedVersion: da6870e190 / source: published-manifest / tasks: 10 / dailyRewards: 5 / weeklyRewards: 5`，耗时约 0.6s。
 - 单元测试：`test/officialTaskConfig.test.js`（版本回退、镜像、超时重试、错误分类、非法版本）、`test/taskConfigFallback.test.js`（快照校验与降级开关）、`test/connectionManager.test.js`（槽位、取消、失败清理）。
 - 全量：`node --test test/*.test.js` → 145 项通过；`eslint --max-warnings 0` 与 `prettier --check` 均通过；`vite build` 成功。
 - 线上比对：用第 3 节的两条 curl 命令即可复核版本号与目录是否仍然错位。
