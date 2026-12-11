@@ -87,11 +87,19 @@
           >
             <n-button
               type="primary"
-              @click="startBatch"
+              @click="startBatch()"
               :disabled="isRunning || selectedTokens.length === 0"
               size="medium"
             >
               {{ isRunning ? "执行中..." : "开始执行" }}
+            </n-button>
+            <n-button
+              type="warning"
+              @click="startBatchInGroups()"
+              :disabled="isRunning || selectedTokens.length === 0"
+              size="medium"
+            >
+              分批执行
             </n-button>
             <n-button
               @click="stopBatch"
@@ -2473,6 +2481,94 @@
               </div>
             </div>
             <n-divider title-placement="left" style="margin: 12px 0 8px 0"
+              >分批执行设置</n-divider
+            >
+            <div class="settings-grid">
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">分批数量</label>
+                <n-input-number
+                  v-model:value="batchSettings.batchSize"
+                  :min="1"
+                  :max="200"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">组间延迟(秒)</label>
+                <n-input-number
+                  v-model:value="batchSettings.groupDelaySec"
+                  :min="0"
+                  :max="600"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">启用分批延迟</label>
+                <n-switch v-model:value="batchSettings.enableBatchDelay" />
+              </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">每N个号延迟</label>
+                <n-input-number
+                  v-model:value="batchSettings.batchDelayEvery"
+                  :min="1"
+                  :max="100"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">延迟秒数</label>
+                <n-input-number
+                  v-model:value="batchSettings.batchDelaySec"
+                  :min="0"
+                  :max="600"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+            </div>
+            <n-divider title-placement="left" style="margin: 12px 0 8px 0"
               >系统设置</n-divider
             >
             <div class="settings-grid">
@@ -3058,6 +3154,7 @@ import {
   watch,
 } from "vue";
 import { $emit } from "@/stores/events/index.ts";
+import { LOG_CATEGORY, pushGlobalLog } from "@/stores/logCenter";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 // Import batch task modules
 import {
@@ -3069,7 +3166,9 @@ import {
   calculateMonthProgress,
   calculateNextExecutionTime,
   calculateNextRuns,
+  chunkByPlan,
   createConnectionManager,
+  createSerialQueue,
   createTasksApex,
   createTasksArena,
   createTasksBottle,
@@ -3098,13 +3197,20 @@ import {
   defaultBlackMarketPurchaseList,
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
+import {
+  closeConnectionIfUnused,
+  releaseConnectionToken,
+  retainConnection,
+} from "@/utils/connectionLifecycle";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
-
 import { isSameGameValue } from "@/utils/gameValue.js";
+
+import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
+defineOptions({ name: "BatchDailyTasks" });
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
 const message = useMessage();
@@ -3679,6 +3785,12 @@ const batchSettings = reactive({
   connectionTimeout: 10000,
   reconnectDelay: 1000,
   maxLogEntries: 1000,
+  // 分批执行配置
+  batchSize: 5,
+  groupDelaySec: 20,
+  enableBatchDelay: true,
+  batchDelayEvery: 5,
+  batchDelaySec: 30,
   // 页面刷新配置
   enableRefresh: false,
   refreshInterval: 360, // 分钟
@@ -3747,6 +3859,34 @@ const avatarLoadError = ref(false);
 
 // Scheduled Tasks State Management
 const scheduledTasks = ref([]); // List of all scheduled tasks
+
+// 定时任务串行队列：A 未完成时 B 排队等待，避免并发抢占 selectedTokens/shouldStop。
+const scheduledQueue = createSerialQueue({
+  onLog: (message, level) =>
+    addLog(
+      {
+        time: new Date().toLocaleTimeString(),
+        message,
+        type: level === "warning" || level === "error" ? level : "info",
+      },
+      LOG_CATEGORY.SCHEDULE,
+    ),
+  onEvent: (event) => {
+    if (event.type === "start")
+      runtimeCoordinator.markTaskStart(event.item?.name);
+    if (event.type === "done" || event.type === "error")
+      runtimeCoordinator.markTaskEnd();
+    if (event.type === "duplicate")
+      addLog(
+        {
+          time: new Date().toLocaleTimeString(),
+          message: `定时任务「${event.item?.name}」已在队列中，本次触发已合并`,
+          type: "warning",
+        },
+        LOG_CATEGORY.SCHEDULE,
+      );
+  },
+});
 const showTaskModal = ref(false); // Control the visibility of the add/edit task modal
 const showTasksModal = ref(false); // Control the visibility of the tasks list modal
 const showRedeemCodeModal = ref(false); // Control the visibility of the redeem code modal
@@ -3878,7 +4018,17 @@ const manualExecuteTask = async (task) => {
   executingTaskIds.value.push(task.id);
   try {
     message.info(`开始执行任务: ${task.name}`);
-    await executeScheduledTask(task);
+    // 手动触发也走串行队列：不会与正在执行的定时任务并发，也不会被静默丢弃。
+    const queued = scheduledQueue.enqueue({
+      key: `manual_${task.id}`,
+      name: `手动-${task.name}`,
+      run: () => executeScheduledTask(task),
+    });
+    if (queued.status === "pending" && queued.position > 1)
+      message.info(
+        `已有任务在执行，${task.name} 已排队（第 ${queued.position} 位）`,
+      );
+    await scheduledQueue.whenIdle();
     message.success(`任务 ${task.name} 执行完成`);
   } catch (e) {
     console.error(`执行任务 ${task.name} 失败:`, e);
@@ -4067,6 +4217,13 @@ const saveTask = () => {
     runTime: formattedRunTime,
     cronExpression: taskForm.runType === "cron" ? taskForm.cronExpression : "",
     selectedTokens: [...taskForm.selectedTokens],
+    // 记录 id→账号名：账号 id 变更（重新导入）后可用于自动回绑，从而继承原有定时任务。
+    tokenNames: Object.fromEntries(
+      taskForm.selectedTokens.map((id) => [
+        id,
+        tokens.value.find((token) => token.id === id)?.name || "",
+      ]),
+    ),
     selectedTasks: [...taskForm.selectedTasks],
     legionApplyTargetId: Number(taskForm.legionApplyTargetId || 0) || null,
     enabled: taskForm.enabled,
@@ -4075,6 +4232,10 @@ const saveTask = () => {
   const isNew = !editingTask.value;
 
   if (editingTask.value) {
+    taskData.tokenNames = {
+      ...(editingTask.value.tokenNames || {}),
+      ...taskData.tokenNames,
+    };
     // Update existing task
     const index = scheduledTasks.value.findIndex(
       (t) => t.id === editingTask.value.id,
@@ -4393,6 +4554,14 @@ const updateCountdowns = () => {
       };
     }
   });
+
+  // 把「下一个执行时刻」同步给推关协调器，用于临近时暂停推关。
+  runtimeCoordinator.setScheduledTimes(
+    scheduledTasks.value
+      .filter((task) => task.enabled)
+      .map((task) => nextExecutionTimes.value[task.id])
+      .filter((time) => Number.isFinite(time)),
+  );
 };
 
 // 计算最短倒计时任务
@@ -4481,18 +4650,21 @@ const healthCheck = () => {
     startScheduler();
   }
 
-  // Add a safety mechanism to prevent isRunning from being stuck
+  // 安全兜底：只有「确实没有任何执行迹象」时才复位，避免把长批量误判为卡死，
+  // 否则复位后用户可以再点一次开始，同一账号会被两条链路同时操作。
   if (isRunning.value) {
-    const now = Date.now();
-    const tenMinutesAgo = now - 10 * 60 * 1000; // 10 minutes ago
-    if (lastTaskExecution && lastTaskExecution < tenMinutesAgo) {
+    const idleMs = Date.now() - (lastTaskExecution || 0);
+    const hasLiveWork = selectedTokens.value.some((id) =>
+      ["running", "waiting"].includes(tokenStatus.value[id]),
+    );
+    if (!hasLiveWork && idleMs > 30 * 60 * 1000) {
       console.error(
-        `[${new Date().toISOString()}] isRunning has been true for more than 10 minutes, resetting to false`,
+        `[${new Date().toISOString()}] isRunning 无活跃账号且 ${Math.round(idleMs / 60000)} 分钟无事件，复位`,
       );
       isRunning.value = false;
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: "=== 检测到任务执行超时，已重置isRunning状态 ===",
+        message: "=== 检测到任务已无活跃账号且长时间无事件，已重置执行状态 ===",
         type: "warning",
       });
     }
@@ -4573,7 +4745,9 @@ const startScheduler = () => {
 
         if (shouldRun) {
           // Check if the task was already executed in the last minute to avoid duplicate execution
-          const taskExecutionKey = `${task.id}_${now.getDate()}_${now.getHours()}_${now.getMinutes()}`;
+          // 必须带年月：仅用「日/时/分」会让跨月同一天同一时刻被判为已执行而漏跑。
+          const monthKey = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
+          const taskExecutionKey = `${task.id}_${monthKey}_${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}_${String(now.getMinutes()).padStart(2, "0")}`;
           const lastExecutionKey = localStorage.getItem(
             `lastTaskExecution_${task.id}`,
           );
@@ -4585,9 +4759,14 @@ const startScheduler = () => {
               taskExecutionKey,
             );
 
-            // Execute the task
+            // Execute the task through the serial queue so A finishes before B starts
             lastTaskExecution = Date.now();
-            executeScheduledTask(task);
+            scheduledQueue.resume();
+            scheduledQueue.enqueue({
+              key: task.id,
+              name: task.name,
+              run: () => executeScheduledTask(task),
+            });
           } else {
             // Only log once per minute to avoid spamming logs
             // But since we check every 10s, this might log multiple times if we don't track logged state
@@ -4816,56 +4995,87 @@ const verifyTaskDependencies = async (task) => {
 
 // Execute a scheduled task with dependency verification
 const executeScheduledTask = async (task) => {
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: `=== 开始执行定时任务: ${task.name} ===`,
-    type: "info",
-  });
+  const scheduleLog = (logMessage, logType = "info") =>
+    addLog(
+      {
+        time: new Date().toLocaleTimeString(),
+        message: logMessage,
+        type: logType,
+      },
+      LOG_CATEGORY.SCHEDULE,
+    );
+  scheduleLog(`=== 开始执行定时任务: ${task.name} ===`, "info");
 
   try {
     // Verify dependencies before executing task
     const dependenciesValid = await verifyTaskDependencies(task);
     if (!dependenciesValid) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务 ${task.name} 依赖验证失败，取消执行 ===`,
-        type: "error",
-      });
+      scheduleLog(
+        `=== 定时任务 ${task.name} 依赖验证失败，取消执行 ===`,
+        "error",
+      );
       return;
     }
 
     // Filter out tokens that don't exist in current tokens.value
-    const availableTokens = (
-      task.connectedTokens || task.selectedTokens
-    ).filter((tokenId) => {
-      return tokens.value.some((t) => t.id === tokenId);
-    });
+    const taskTokenIds = task.connectedTokens || task.selectedTokens || [];
 
-    const missingTokens = (task.connectedTokens || task.selectedTokens).filter(
-      (tokenId) => {
-        return !tokens.value.some((t) => t.id === tokenId);
-      },
+    // 老任务没有记录账号名；新任务会把 id→名称 一起存下来，用于 id 变更后的回绑。
+    const rebound = [];
+    if (task.tokenNames) {
+      for (const tokenId of taskTokenIds) {
+        if (tokens.value.some((token) => token.id === tokenId)) continue;
+        const previousName = task.tokenNames[tokenId];
+        const byName = previousName
+          ? tokens.value.find((token) => token.name === previousName)
+          : null;
+        if (byName)
+          rebound.push({ from: tokenId, to: byName.id, name: previousName });
+      }
+    }
+    if (rebound.length) {
+      const mapId = (id) => rebound.find((item) => item.from === id)?.to ?? id;
+      task.selectedTokens = (task.selectedTokens || []).map(mapId);
+      task.connectedTokens = (task.connectedTokens || []).map(mapId);
+      task.tokenNames = Object.fromEntries(
+        (task.selectedTokens || []).map((id) => [
+          id,
+          tokens.value.find((token) => token.id === id)?.name || "",
+        ]),
+      );
+      scheduleLog(
+        `已回绑 ${rebound.length} 个 id 变更的账号：${rebound
+          .map((item) => `${item.name}→${item.to}`)
+          .join(", ")}`,
+        "warning",
+      );
+    }
+
+    const currentIds = task.connectedTokens || task.selectedTokens || [];
+    const availableTokens = currentIds.filter((tokenId) =>
+      tokens.value.some((token) => token.id === tokenId),
+    );
+    const missingTokens = currentIds.filter(
+      (tokenId) => !tokens.value.some((token) => token.id === tokenId),
     );
 
     if (missingTokens.length > 0) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `⚠️  跳过不存在的Token: ${missingTokens.join(", ")}`,
-        type: "warning",
-      });
+      scheduleLog(
+        `⚠️  跳过不存在的Token: ${missingTokens.join(", ")}`,
+        "warning",
+      );
     }
 
     if (availableTokens.length === 0) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务 ${task.name} 没有可用的Token，取消执行 ===`,
-        type: "error",
-      });
+      scheduleLog(
+        `=== 定时任务 ${task.name} 没有可用的Token，取消执行 ===`,
+        "error",
+      );
       return;
     }
 
-    // Always use the latest selectedTokens from the task that exist in current tokens.value
-    selectedTokens.value = [...availableTokens];
+    // 日常任务用显式账号列表执行，避免改动全局选择；其余任务函数仍读取 selectedTokens。
+    const scheduledTokenIds = [...availableTokens];
 
     // Task types share account connections and run state; account-level concurrency stays inside each task.
     for (const taskName of task.selectedTasks) {
@@ -4875,11 +5085,10 @@ const executeScheduledTask = async (task) => {
         ["batchbaoku45", "batchbaoku13"].includes(taskName) &&
         !isbaokuActivityOpen.value
       ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在宝库开放时间)`,
-          type: "warning",
-        });
+        scheduleLog(
+          `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在宝库开放时间)`,
+          "warning",
+        );
         continue;
       }
 
@@ -4887,11 +5096,10 @@ const executeScheduledTask = async (task) => {
         ["batchmengjing", "batchBuyDreamItems"].includes(taskName) &&
         !ismengjingActivityOpen.value
       ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在梦境开放时间)`,
-          type: "warning",
-        });
+        scheduleLog(
+          `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在梦境开放时间)`,
+          "warning",
+        );
         continue;
       }
 
@@ -4899,11 +5107,10 @@ const executeScheduledTask = async (task) => {
         ["batchTopUpArena", "batcharenafight"].includes(taskName) &&
         !isarenaActivityOpen.value
       ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在竞技场开放时间)`,
-          type: "warning",
-        });
+        scheduleLog(
+          `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在竞技场开放时间)`,
+          "warning",
+        );
         continue;
       }
 
@@ -4916,23 +5123,25 @@ const executeScheduledTask = async (task) => {
         ].includes(taskName) &&
         !isWeirdTowerActivityOpen.value
       ) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在怪异塔开放时间)`,
-          type: "warning",
-        });
+        scheduleLog(
+          `跳过任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName} (不在怪异塔开放时间)`,
+          "warning",
+        );
         continue;
       }
 
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `执行任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName}`,
-        type: "info",
-      });
+      scheduleLog(
+        `执行任务: ${availableTasks.find((t) => t.value === taskName)?.label || taskName}`,
+        "info",
+      );
 
       // Call the task function dynamically
       const taskFunction = getScheduledTask(taskName);
-      if (typeof taskFunction === "function") {
+      if (taskName === "startBatch") {
+        // 定时触发的日常任务按「分批执行」设置推进，避免一次性拉起全部账号。
+        await startBatchInGroups("scheduled", scheduledTokenIds);
+      } else if (typeof taskFunction === "function") {
+        selectedTokens.value = [...scheduledTokenIds];
         // For batch operations, pass isScheduledTask = true
         // 具体的batch任务函数内部会使用ensureConnection管理并行连接
         if (
@@ -4951,25 +5160,13 @@ const executeScheduledTask = async (task) => {
           await taskFunction();
         }
       } else {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `任务函数不存在: ${taskName}`,
-          type: "error",
-        });
+        scheduleLog(`任务函数不存在: ${taskName}`, "error");
       }
     }
 
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务执行完成: ${task.name} ===`,
-      type: "success",
-    });
+    scheduleLog(`=== 定时任务执行完成: ${task.name} ===`, "success");
   } catch (error) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务执行失败: ${error.message} ===`,
-      type: "error",
-    });
+    scheduleLog(`=== 定时任务执行失败: ${error.message} ===`, "error");
     console.error(
       `[${new Date().toISOString()}] Error executing scheduled task ${task.name}:`,
       error,
@@ -5869,9 +6066,21 @@ const getValidGroupTokenIds = (groupId) => {
 
 // 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
 
-const addLog = (log) => {
+const addLog = (log, category = LOG_CATEGORY.DAILY) => {
   // 添加日志数据到数组
   logs.value.push(log);
+
+  // 同时写入全局日志中心，推关页与批量页共享同一份日志。
+  try {
+    pushGlobalLog({
+      category,
+      level: log?.type || "info",
+      message: log?.message || "",
+      ts: Date.now(),
+    });
+  } catch {
+    // 日志中心异常不能影响任务执行。
+  }
 
   // 限制logs数组大小，防止内存占用过大
   const maxLogEntries = batchSettings.maxLogEntries || 1000;
@@ -6116,117 +6325,268 @@ const onFootballPickChange = async (val) => {
   await batchFootballBet(val);
 };
 
-const startBatch = async () => {
-  if (isRunning.value || selectedTokens.value.length === 0) return;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 可被“停止”打断的等待（分批延迟用）。 */
+const waitWithStop = async (ms) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (shouldStop.value) return false;
+    await sleep(Math.min(1000, Math.max(0, deadline - Date.now())));
+  }
+  return !shouldStop.value;
+};
+
+/**
+ * 单账号日常执行（并行与分批两种模式共用）。
+ * @param {string} tokenId 账号 id。
+ * @returns {Promise<string>} 结束状态。
+ */
+const runDailyForToken = async (tokenId) => {
+  if (shouldStop.value) return "stopped";
+
+  const token = tokens.value.find((t) => t.id === tokenId);
+  if (!token) {
+    tokenStatus.value[tokenId] = "failed";
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `账号 ${tokenId} 已移除，跳过执行`,
+      type: "error",
+    });
+    return "failed";
+  }
+
+  tokenStatus.value[tokenId] = "running";
+  currentRunningTokenId.value = tokenId;
+
+  // 登记使用方：其他页面（推关）正在使用同一连接时，结束时不要把它关掉。
+  retainConnection(tokenId, "daily");
+  let ownsSlot = false;
+  try {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `=== 开始执行: ${token.name} ===`,
+      type: "info",
+    });
+    await ensureConnection(tokenId, 2, (owned) => {
+      ownsSlot = owned;
+    });
+    const runner = new DailyTaskRunner(
+      tokenStore,
+      {
+        commandDelay: batchSettings.commandDelay,
+        taskDelay: batchSettings.taskDelay,
+      },
+      // Long unattended runs keep going from the last validated config subset
+      // when the resource CDN is temporarily unreachable.
+      { configOptions: { allowCachedConfig: true } },
+    );
+    const result = await runner.run(tokenId, {
+      shouldStop: () => shouldStop.value,
+      onLog: (log) =>
+        addLog({ ...log, message: `${token.name}: ${log.message}` }),
+      onProgress: (progress) =>
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name}: 服务器每日任务完成并领奖 ${progress}%`,
+          type: "info",
+        }),
+    });
+    tokenStatus.value[tokenId] = result.incomplete ? "pending" : "completed";
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: result.incomplete
+        ? `=== ${token.name} 本轮结束，${result.incomplete} 个步骤待继续 ===`
+        : `=== ${token.name} 执行完成 ===`,
+      type: result.incomplete ? "warning" : "success",
+    });
+    return tokenStatus.value[tokenId];
+  } catch (error) {
+    tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `${token.name}: ${error.message}`,
+      type: error.interrupted ? "warning" : "error",
+    });
+    return tokenStatus.value[tokenId];
+  } finally {
+    if (ownsSlot) {
+      releaseConnectionSlot();
+      // 只有本次会话创建的连接才考虑关闭；若推关等页面仍在使用则保留。
+      closeConnectionIfUnused(tokenStore, tokenId, "daily");
+    } else {
+      // 连接原本就存在（可能是别的页面在用），只注销使用方，绝不主动关闭。
+      releaseConnectionToken(tokenId, "daily");
+    }
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `${token.name} 连接清理结束  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+      type: "info",
+    });
+  }
+};
+
+/**
+ * 一次批量会话：并行执行（受最大并发数限制）或按批次串行执行。
+ * @param {object} options 会话参数。
+ * @param {string[]} [options.ids] 需要执行的账号。
+ * @param {Array} [options.groups] 分批计划（优先级高于 ids）。
+ * @param {string} [options.label] 模式标签，用于日志。
+ * @param {"manual"|"scheduled"} [options.source] 触发来源，手动点击与定时任务互斥。
+ * @returns {Promise<{ ok: boolean, cancelled?: boolean, reason?: string }>} 会话结果。
+ */
+const runBatchSession = async ({
+  ids = [],
+  groups = null,
+  label = "批量",
+  source = "manual",
+}) => {
+  // 手动点击时如果定时任务正在跑（例如开箱/钓鱼这类不占 isRunning 的任务），
+  // 直接拒绝，避免两条链路同时操作同一账号。
+  const runtime = runtimeCoordinator.snapshot();
+  if (source === "manual" && runtime.taskRunning) {
+    message.warning(
+      `定时任务「${runtime.taskRunning.name}」正在执行，请稍后再开始`,
+    );
+    return { ok: false, reason: "scheduled" };
+  }
+  if (isRunning.value) {
+    if (source !== "scheduled") {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: "批量任务正在执行中，本次请求已忽略",
+        type: "warning",
+      });
+      return { ok: false, reason: "busy" };
+    }
+    // 定时任务不能因为手动批量在跑就直接丢弃：等到本轮结束后继续执行。
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: "手动批量任务正在执行，定时任务等待其完成后再开始…",
+      type: "warning",
+    });
+    const deadline = Date.now() + 30 * 60 * 1000;
+    while (isRunning.value && Date.now() < deadline) {
+      await sleep(3000);
+    }
+    if (isRunning.value) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: "等待超过 30 分钟，放弃本次定时任务",
+        type: "error",
+      });
+      return { ok: false, reason: "busy" };
+    }
+  }
+  const total = groups
+    ? groups.reduce((sum, group) => sum + group.items.length, 0)
+    : ids.length;
+  if (total === 0) {
+    message.warning("请先选择要执行的账号");
+    return { ok: false, reason: "empty" };
+  }
 
   isRunning.value = true;
   shouldStop.value = false;
 
-  // Reset status
-  selectedTokens.value.forEach((id) => {
-    tokenStatus.value[id] = "waiting";
-  });
-
-  // 并行执行任务，但通过connectionQueue限制并发连接数
-  const taskPromises = selectedTokens.value.map(async (tokenId) => {
-    if (shouldStop.value) return;
-
-    tokenStatus.value[tokenId] = "running";
-
-    const token = tokens.value.find((t) => t.id === tokenId);
-    if (!token) {
-      tokenStatus.value[tokenId] = "failed";
+  try {
+    if (groups) {
       addLog({
         time: new Date().toLocaleTimeString(),
-        message: "账号已移除，跳过执行",
-        type: "error",
-      });
-      return;
-    }
-    let ownsSlot = false;
-    try {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 开始执行: ${token.name} ===`,
+        message: `=== ${label}开始：${total} 个账号，共 ${groups.length} 批（每批 ${batchSettings.batchSize} 个，组间 ${batchSettings.groupDelaySec}s）===`,
         type: "info",
       });
-      await ensureConnection(tokenId, 2, (owned) => {
-        ownsSlot = owned;
-      });
-      const runner = new DailyTaskRunner(
-        tokenStore,
-        {
-          commandDelay: batchSettings.commandDelay,
-          taskDelay: batchSettings.taskDelay,
-        },
-        // Long unattended runs keep going from the last validated config subset
-        // when the resource CDN is temporarily unreachable.
-        { configOptions: { allowCachedConfig: true } },
-      );
-      const result = await runner.run(tokenId, {
-        shouldStop: () => shouldStop.value,
-        onLog: (log) =>
-          addLog({ ...log, message: `${token.name}: ${log.message}` }),
-        onProgress: (progress) =>
+      for (const group of groups) {
+        if (shouldStop.value) break;
+        if (group.delayBeforeMs > 0) {
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name}: 服务器每日任务完成并领奖 ${progress}%`,
+            message: `第 ${group.index + 1} 批开始前等待 ${Math.round(group.delayBeforeMs / 1000)} 秒（组间/分批延迟）`,
             type: "info",
-          }),
-      });
-      tokenStatus.value[tokenId] = result.incomplete ? "pending" : "completed";
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: result.incomplete
-          ? `=== ${token.name} 本轮结束，${result.incomplete} 个步骤待继续 ===`
-          : `=== ${token.name} 执行完成 ===`,
-        type: result.incomplete ? "warning" : "success",
-      });
-    } catch (error) {
-      tokenStatus.value[tokenId] = error.interrupted ? "stopped" : "failed";
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `${token.name}: ${error.message}`,
-        type: error.interrupted ? "warning" : "error",
-      });
-    } finally {
-      if (ownsSlot) {
-        try {
-          tokenStore.closeWebSocketConnection(tokenId);
-        } finally {
-          releaseConnectionSlot();
+          });
+          if (!(await waitWithStop(group.delayBeforeMs))) break;
         }
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `=== 第 ${group.index + 1}/${groups.length} 批：${group.items.length} 个账号 ===`,
+          type: "info",
+        });
+        group.items.forEach((id) => {
+          tokenStatus.value[id] = "waiting";
+        });
+        await Promise.all(group.items.map((id) => runDailyForToken(id)));
       }
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `${token.name} 连接清理结束  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-        type: "info",
+    } else {
+      ids.forEach((id) => {
+        tokenStatus.value[id] = "waiting";
       });
+      // 连接队列限制并发，这里可以一次性发起。
+      await Promise.all(ids.map((id) => runDailyForToken(id)));
     }
-  });
-
-  try {
-    await Promise.all(taskPromises);
   } finally {
     isRunning.value = false;
     currentRunningTokenId.value = null;
   }
-  if (shouldStop.value)
+
+  const targetIds = groups ? groups.flatMap((group) => group.items) : ids;
+  const unfinished = targetIds.filter((id) =>
+    ["failed", "pending", "stopped"].includes(tokenStatus.value[id]),
+  );
+  if (shouldStop.value) {
     message.info("批量任务已停止，再次开始将按服务器任务列表补差");
-  else if (
-    selectedTokens.value.some((id) =>
-      ["failed", "pending", "stopped"].includes(tokenStatus.value[id]),
-    )
-  )
-    message.warning("本轮结束，仍有未完成任务，可再次开始继续");
-  else message.success("批量任务执行结束");
+    return { ok: false, cancelled: true };
+  }
+  if (unfinished.length) {
+    message.warning(
+      `本轮结束，仍有 ${unfinished.length} 个账号未完成，可再次开始继续`,
+    );
+    return { ok: false };
+  }
+  message.success(`${label}执行结束`);
+  return { ok: true };
+};
+
+/** 开始执行（并行，受最大并发数限制）。 */
+const startBatch = async () =>
+  runBatchSession({ ids: [...selectedTokens.value], label: "批量任务" });
+
+/**
+ * 分批执行：按"分批数量/组间延迟/每 N 个号延迟"串行推进。
+ * @param {string} [source] manual=用户点击，scheduled=定时任务触发。
+ * @returns {Promise<object>} 会话结果。
+ */
+const startBatchInGroups = async (source = "manual", tokenIds = null) => {
+  const { groups, config } = chunkByPlan(tokenIds ?? selectedTokens.value, {
+    batchSize: batchSettings.batchSize,
+    groupDelaySec: batchSettings.groupDelaySec,
+    batchDelayEvery: batchSettings.batchDelayEvery,
+    batchDelaySec: batchSettings.batchDelaySec,
+    enableBatchDelay: batchSettings.enableBatchDelay,
+  });
+  if (!groups.length) {
+    message.warning("请先选择要执行的账号");
+    return { ok: false, reason: "empty" };
+  }
+  addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `分批计划：${groups.length} 批 × ${config.batchSize} 个，组间 ${config.groupDelaySec}s${
+      config.enableBatchDelay
+        ? `，每 ${config.batchDelayEvery} 个额外延迟 ${config.batchDelaySec}s`
+        : ""
+    }`,
+    type: "info",
+  });
+  return runBatchSession({ groups, label: "分批执行", source });
 };
 
 const stopBatch = () => {
   shouldStop.value = true;
+  const cancelled = scheduledQueue.stop("因手动停止而取消");
   addLog({
     time: new Date().toLocaleTimeString(),
-    message: "正在停止...",
+    message: cancelled
+      ? `正在停止...（已取消 ${cancelled} 个排队中的定时任务）`
+      : "正在停止...",
     type: "warning",
   });
 };

@@ -1706,36 +1706,36 @@ const runFullBackupRestore = async (data, mode) => {
 };
 
 // Import a batch-daily config export: tokens, scheduled tasks, batch settings
-// and per-account daily settings. Existing entries are skipped (add-only).
+// and per-account daily settings. Existing accounts are updated in place so the
+// refreshed token keeps working with the scheduled tasks that reference its id.
 const importBatchConfig = (data) => {
   try {
     let importedTokens = 0;
+    let updatedTokens = 0;
     let importedTasks = 0;
 
     data.tokens.forEach((token) => {
-      const exists = tokenStore.gameTokens.some(
+      if (!token.token) return;
+      const exists = tokenStore.gameTokens.find(
         (t) => t.token === token.token || t.id === token.id,
       );
-      if (!exists && token.token) {
-        tokenStore.gameTokens.push({
-          id:
-            token.id ||
-            `token_${Date.now()}${Math.random().toString(36).slice(2)}`,
-          name: token.name || "",
-          token: token.token,
-          server: token.server || "",
-          wsUrl: token.wsUrl || null,
-          remark: token.remark || "",
-          importMethod: token.importMethod || "import",
-          sourceUrl: token.sourceUrl || null,
-          upgradedToPermanent: true,
-          upgradedAt: token.upgradedAt || null,
-          updatedAt: token.updatedAt || new Date().toISOString(),
-          createdAt: new Date().toISOString(),
-          lastUsed: new Date().toISOString(),
+      if (exists) {
+        // 旧账号：刷新 token 与元数据，保留原 id（定时任务依赖它）与创建时间。
+        tokenStore.updateToken(exists.id, {
+          ...token,
+          id: exists.id,
+          createdAt: exists.createdAt,
         });
-        importedTokens++;
+        updatedTokens++;
+        return;
       }
+      tokenStore.addToken({
+        ...token,
+        id: token.id || undefined,
+        importMethod: token.importMethod || "import",
+        upgradedToPermanent: true,
+      });
+      importedTokens++;
     });
 
     // Scheduled tasks: append only the ones not present locally.
@@ -1768,7 +1768,7 @@ const importBatchConfig = (data) => {
     }
 
     message.success(
-      `导入成功：${importedTokens} 个新账号，${importedTasks} 个新定时任务${
+      `导入成功：新增 ${importedTokens} 个账号，更新 ${updatedTokens} 个已有账号，${importedTasks} 个新定时任务${
         data.tokenSettings?.length
           ? `，${data.tokenSettings.length} 份账号设置`
           : ""

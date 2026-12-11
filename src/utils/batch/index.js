@@ -1,3 +1,6 @@
+// Batched execution planner
+export * from "./batchGroups.js";
+
 // Connection manager
 export * from "./connectionManager.js";
 
@@ -9,6 +12,9 @@ export * from "./cronUtils.js";
 
 // Log utilities
 export * from "./logUtils.js";
+
+// Serial scheduled-task queue
+export * from "./serialQueue.js";
 
 export { createTasksApex } from "./tasksApex.js";
 export { createTasksArena } from "./tasksArena.js";

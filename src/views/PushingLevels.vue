@@ -18,6 +18,22 @@
           class="retry-input"
         />
         <span class="retry-label">最大重试</span>
+        <n-input-number
+          v-model:value="maxConcurrent"
+          :min="1"
+          :max="10"
+          size="small"
+          class="retry-input"
+        />
+        <span class="retry-label">同时推关</span>
+        <n-input-number
+          v-model:value="reconnectAttempts"
+          :min="1"
+          :max="10"
+          size="small"
+          class="retry-input"
+        />
+        <span class="retry-label">重连次数</span>
       </div>
     </div>
 
@@ -281,15 +297,32 @@ import {
   ref,
   watch,
 } from "vue";
+import { pushGlobalLog } from "@/stores/logCenter";
 import { useTokenStore } from "@/stores/tokenStore";
+import {
+  acquireConnectionSlot,
+  releaseConnectionSlot,
+} from "@/utils/batch/connectionManager";
+import {
+  closeConnectionIfUnused,
+  retainConnection,
+} from "@/utils/connectionLifecycle";
+import { LOG_CATEGORY } from "@/utils/logCenterCore";
+import { createPushCircuit } from "@/utils/pushCircuit";
+import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
 import { BOSS_NAMES } from "./boss_names.js";
 
+defineOptions({ name: "PushingLevels" });
 const MAX_LOGS = 2000;
 const KNOWLEDGE_COIN_ITEM_ID = 1024;
 // 火把信息刷新间隔（毫秒）
 const TORCH_REFRESH_INTERVAL = 30000;
 
 const message = useMessage();
+/** 推关时同时保持的 WebSocket 数量（与批量页共用同一全局槽位）。 */
+const maxConcurrent = ref(2);
+/** 单次断线的最大重连尝试次数（指数退避）。 */
+const reconnectAttempts = ref(5);
 const tokenStore = useTokenStore();
 
 const selectedTokenIds = ref([]);
@@ -499,6 +532,9 @@ function getStatusClass(tokenId) {
 }
 
 function getStatusTitle(tokenId) {
+  const state = runningStates[tokenId];
+  if (state?.paused) return "已暂停推关（临近定时任务）";
+  if (state?.running) return "推图中";
   const status = getWebSocketStatus(tokenId);
   const map = {
     connected: "已连接",
@@ -593,6 +629,17 @@ function initState(tokenId, tokenName) {
     startTime: Date.now(),
     consecutiveErrors: 0,
     maxConsecutiveErrors: 5,
+    // 熔断器：连续失败/零胜/胜率过低/无推图数据/关卡停滞
+    circuit: createPushCircuit({
+      maxConsecutiveLoss: 30,
+      maxPlayedWithoutWin: 50,
+      minWinRate: 0.05,
+      winRateWindow: 20,
+      maxNoProgress: 40,
+      maxNoBattleData: 10,
+    }),
+    paused: false, // 因临近定时任务而暂停推关
+    ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
     torchTypeName: "",
@@ -606,6 +653,17 @@ function initState(tokenId, tokenName) {
 }
 
 function addLog(tokenId, tokenName, msg, type = "info") {
+  try {
+    pushGlobalLog({
+      category: LOG_CATEGORY.PUSH,
+      level: type,
+      tokenId,
+      tokenName,
+      message: msg,
+    });
+  } catch {
+    // 日志中心异常不影响推关。
+  }
   logs.value.push({
     time: new Date().toLocaleTimeString(),
     tokenId,
@@ -754,7 +812,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitConnected(tokenId, timeoutMs = 3000) {
+/** 等待连接建立（默认 8 秒，慢网下比原来的 3 秒更宽容）。 */
+async function waitConnected(tokenId, timeoutMs = 8000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (isConnected(tokenId)) return true;
@@ -763,7 +822,24 @@ async function waitConnected(tokenId, timeoutMs = 3000) {
   return isConnected(tokenId);
 }
 
-async function ensureConnected(tokenId, retryCount = 2) {
+/**
+ * 确保连接可用：带指数退避的多次重连。
+ * 原来的 `retryCount = 2` 等于只重连 1 次，网络抖动时几乎必然放弃。
+ * @param {string} tokenId 账号 id。
+ * @param {object} [options] 重试参数。
+ * @param {number} [options.maxAttempts] 最大尝试次数。
+ * @param {number} [options.baseDelayMs] 首次退避基数。
+ * @param {number} [options.maxDelayMs] 退避上限。
+ * @param {number} [options.connectWaitMs] 单次连接等待时间。
+ * @returns {Promise<boolean>} 是否连接成功。
+ */
+async function ensureConnected(tokenId, options = {}) {
+  const {
+    maxAttempts = 5,
+    baseDelayMs = 1000,
+    maxDelayMs = 15000,
+    connectWaitMs = 8000,
+  } = options;
   if (isConnected(tokenId)) return true;
 
   const token = getToken(tokenId);
@@ -773,15 +849,22 @@ async function ensureConnected(tokenId, retryCount = 2) {
     return false;
   }
 
-  for (let attempt = 0; attempt < retryCount; attempt++) {
-    if (attempt > 0) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const state = runningStates[tokenId];
+    if (state?.stopFlag) return false;
+
+    if (attempt > 1) {
+      // 指数退避 + ±20% 抖动，避免多账号同时重连打爆服务器
+      const raw = Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 2));
+      const delay = Math.round(raw * (0.8 + Math.random() * 0.4));
       addLog(
         tokenId,
         tokenName,
-        `重连尝试 ${attempt}/${retryCount}，等待 3 秒...`,
+        `第 ${attempt}/${maxAttempts} 次重连，等待 ${(delay / 1000).toFixed(1)}s…`,
         "warning",
       );
-      await sleep(3000);
+      await sleep(delay);
+      if (state?.stopFlag) return false;
     } else {
       addLog(tokenId, tokenName, "WebSocket 断开，尝试连接...", "info");
     }
@@ -792,10 +875,16 @@ async function ensureConnected(tokenId, retryCount = 2) {
         token.token,
         token.wsUrl,
       );
-      if (await waitConnected(tokenId, 3000)) {
+      if (await waitConnected(tokenId, connectWaitMs)) {
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         return true;
       }
+      addLog(
+        tokenId,
+        tokenName,
+        `第 ${attempt} 次连接超时（${connectWaitMs}ms 内未就绪）`,
+        "warning",
+      );
     } catch (error) {
       addLog(tokenId, tokenName, `连接失败：${sanitizeError(error)}`, "error");
     }
@@ -804,7 +893,7 @@ async function ensureConnected(tokenId, retryCount = 2) {
   addLog(
     tokenId,
     tokenName,
-    `WebSocket 连接失败，已重试 ${retryCount} 次，放弃`,
+    `重连 ${maxAttempts} 次仍失败，放弃该账号`,
     "error",
   );
   return false;
@@ -969,9 +1058,72 @@ async function upgradeHangupReward(tokenId, tokenName) {
   }
 }
 
+/**
+ * 分时复用：定时任务运行中或临近时暂停推关（保持连接，不硬断）。
+ * @param {object} state 账号运行状态。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ * @returns {Promise<boolean>} true 表示可以继续推关；false 表示已停止。
+ */
+async function waitForPushWindow(state, tokenId, tokenName) {
+  if (!state) return false;
+  let decision = runtimeCoordinator.canPush();
+  if (decision.allowed) {
+    if (state.paused) {
+      state.paused = false;
+      addLog(tokenId, tokenName, "定时任务已结束，恢复推关", "success");
+    }
+    return true;
+  }
+
+  if (!state.paused) {
+    state.paused = true;
+    addLog(
+      tokenId,
+      tokenName,
+      `暂停推关：${decision.reason}（连接保持，定时任务结束后自动继续）`,
+      "warning",
+    );
+  }
+
+  while (!state.stopFlag) {
+    await sleep(5000);
+    decision = runtimeCoordinator.canPush();
+    if (decision.allowed) {
+      state.paused = false;
+      addLog(tokenId, tokenName, "定时任务窗口结束，恢复推关", "success");
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 按熔断器的结论更新状态并写日志。
+ * @param {object} state 账号运行状态。
+ * @param {{stop: boolean, message: string}} decision 熔断结果。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ */
+function applyCircuitDecision(state, decision, tokenId, tokenName) {
+  if (!decision?.stop) return;
+  state.stopFlag = true;
+  addLog(tokenId, tokenName, decision.message, "error");
+}
+
+/**
+ * 打一场：计算时长 → 等待 → 结算，全程受连接、定时任务窗口与熔断器约束。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ * @returns {Promise<{success?: boolean, stopped?: boolean, error?: string}>} 单场结果。
+ */
 async function runOneBattle(tokenId, tokenName) {
   const state = runningStates[tokenId];
   if (!state || state.stopFlag) return { stopped: true };
+
+  // 分时复用：临近/正在执行定时任务时先暂停，任务结束后自动继续。
+  if (!(await waitForPushWindow(state, tokenId, tokenName)))
+    return { stopped: true };
 
   let battleTime = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1006,36 +1158,36 @@ async function runOneBattle(tokenId, tokenName) {
       }
       if (battleTime > 0) break;
 
-      state.losses += 1;
-      state.retries += 1;
       state.lastError = "服务器未返回战斗时间";
+      const noData = state.circuit.recordNoBattleData();
       addLog(
         tokenId,
         tokenName,
-        `服务器未返回有效战斗时间，重试 ${state.retries}`,
+        `服务器未返回有效战斗时间（第 ${state.circuit.summary().noBattleData} 次）`,
         "warning",
       );
+      applyCircuitDecision(state, noData, tokenId, tokenName);
+      if (state.stopFlag) return { success: false, error: state.lastError };
     } catch (error) {
       if (String(error?.message || "").includes("WebSocket") && attempt === 0) {
         if (await ensureConnected(tokenId)) continue;
       }
 
-      state.losses += 1;
-      state.retries += 1;
       state.lastError = sanitizeError(error);
       addLog(
         tokenId,
         tokenName,
-        `计算战斗时间失败，重试 ${state.retries}：${state.lastError}`,
+        `计算战斗时间失败：${state.lastError}`,
         "error",
       );
+      const failure = state.circuit.recordError();
+      applyCircuitDecision(state, failure, tokenId, tokenName);
       return { success: false, error: state.lastError };
     }
   }
 
   if (battleTime <= 0) {
-    if (state.retries >= state.maxRetries) state.stopFlag = true;
-    return { success: false, error: state.lastError };
+    return { success: false, error: state.lastError || "未获取到战斗时长" };
   }
 
   state.totalTime = battleTime;
@@ -1067,10 +1219,35 @@ async function runOneBattle(tokenId, tokenName) {
       0,
       Math.ceil((battleTime * 1000 - (Date.now() - startedAt)) / 1000),
     );
+
+    // 心跳同时用于保活
     if (tick % 25 === 0) {
       try {
         tokenStore.sendMessage(tokenId, "heart_beat");
       } catch {}
+    }
+
+    // 每 5 秒校验一次连接：断线立即暂停倒计时并重连，不再空等整场。
+    if (tick % 5 === 0 && !isConnected(tokenId)) {
+      addLog(
+        tokenId,
+        tokenName,
+        "战斗等待期间检测到连接断开，暂停倒计时并重连…",
+        "warning",
+      );
+      const recovered = await ensureConnected(tokenId, { maxAttempts: 3 });
+      if (!recovered) {
+        state.lastError = "推图过程中连接断开且重连失败";
+        addLog(tokenId, tokenName, state.lastError, "error");
+        state.stopFlag = true;
+        return { success: false, error: state.lastError };
+      }
+      addLog(tokenId, tokenName, "重连成功，继续本场战斗", "success");
+      // 重新对齐倒计时，避免把重连耗时算进战斗等待
+      state.countdown = Math.max(
+        1,
+        Math.ceil((battleTime * 1000 - (Date.now() - startedAt)) / 1000),
+      );
     }
   }
 
@@ -1105,6 +1282,12 @@ async function runOneBattle(tokenId, tokenName) {
           `胜利，当前关卡 ${state.level}${state.bossName ? `，BOSS：${state.bossName}` : ""}`,
           "success",
         );
+        applyCircuitDecision(
+          state,
+          state.circuit.recordWin(state.level),
+          tokenId,
+          tokenName,
+        );
         // 战斗结束后刷新火把状态
         fetchTorchInfo(tokenId, tokenName, { silent: true }).catch(() => {});
         return { success: true };
@@ -1113,16 +1296,19 @@ async function runOneBattle(tokenId, tokenName) {
       state.losses += 1;
       state.retries += 1;
       state.lastError = body.code || body.msg || "服务器判定失败";
-      if (state.retries >= state.maxRetries) {
-        state.stopFlag = true;
+      applyCircuitDecision(
+        state,
+        state.circuit.recordLoss(state.level),
+        tokenId,
+        tokenName,
+      );
+      if (!state.stopFlag) {
         addLog(
           tokenId,
           tokenName,
-          `连续失败 ${state.retries} 次，停止推图`,
-          "error",
+          `失败，重试 ${state.retries} 次：${state.lastError}`,
+          "warning",
         );
-      } else {
-        addLog(tokenId, tokenName, `失败，重试 ${state.retries} 次`, "warning");
       }
       return { success: false, error: state.lastError };
     } catch (error) {
@@ -1143,22 +1329,20 @@ async function runOneBattle(tokenId, tokenName) {
           `连续战斗异常 ${state.consecutiveErrors} 次，尝试断开重连...`,
           "warning",
         );
-        if (await ensureConnected(tokenId)) {
+        if (await ensureConnected(tokenId, { maxAttempts: 3 })) {
           state.consecutiveErrors = 0;
           addLog(tokenId, tokenName, "重连成功，继续推图", "success");
           if (attempt === 0) continue;
         }
       }
 
-      if (state.retries >= state.maxRetries) {
-        state.stopFlag = true;
-        addLog(
-          tokenId,
-          tokenName,
-          `连续失败 ${state.retries} 次，停止`,
-          "error",
-        );
-      } else {
+      applyCircuitDecision(
+        state,
+        state.circuit.recordError(),
+        tokenId,
+        tokenName,
+      );
+      if (!state.stopFlag) {
         addLog(
           tokenId,
           tokenName,
@@ -1173,6 +1357,11 @@ async function runOneBattle(tokenId, tokenName) {
   return { success: false, error: "未知战斗异常" };
 }
 
+/**
+ * 启动单个账号的推关会话。
+ * @param {string} tokenId 账号 id。
+ * @returns {Promise<void>}
+ */
 async function startOne(tokenId) {
   const tokenName = getTokenName(tokenId);
   if (isRunning(tokenId)) {
@@ -1181,89 +1370,86 @@ async function startOne(tokenId) {
   }
 
   initState(tokenId, tokenName);
+  const state = runningStates[tokenId];
   addLog(tokenId, tokenName, "开始推图", "success");
 
-  if (!(await ensureConnected(tokenId))) {
-    runningStates[tokenId].running = false;
-    runningStates[tokenId].lastError = "WebSocket 未连接";
+  // 与批量页共用连接槽位，避免「推关 + 定时任务」把连接数顶爆。
+  try {
+    await acquireConnectionSlot({
+      maxActive: Math.max(1, maxConcurrent.value),
+      shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
+    });
+    state.ownsSlot = true;
+  } catch (error) {
+    state.running = false;
+    state.lastError = error?.message || "等待连接槽位被取消";
+    addLog(tokenId, tokenName, state.lastError, "warning");
     return;
   }
-
-  await initializeBattleData(tokenId, tokenName);
+  retainConnection(tokenId, "push");
+  runtimeCoordinator.markPushStart();
 
   try {
+    if (
+      !(await ensureConnected(tokenId, {
+        maxAttempts: reconnectAttempts.value,
+      }))
+    ) {
+      state.lastError = "WebSocket 未连接";
+      return;
+    }
+
+    await initializeBattleData(tokenId, tokenName);
+
+    // 前置校验：拿不到关卡数据就不该"空推"。
     const roleInfo = await tokenStore.sendMessageWithPromise(
       tokenId,
       "role_getroleinfo",
       {},
       10000,
     );
-    const body = responseBody(roleInfo);
-    const level = pickNumber(body.levelId, body.body?.levelId, body.currLevel);
-    if (level !== null) {
-      applyLevel(runningStates[tokenId], level);
-      addLog(tokenId, tokenName, `当前关卡：${level}`, "info");
-
-      try {
-        const levelInfo = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "fight_level",
-          {},
-          10000,
-        );
-        const bossName =
-          levelInfo?.bossName ||
-          levelInfo?.body?.bossName ||
-          levelInfo?.role?.bossName ||
-          "";
-        applyLevel(runningStates[tokenId], level, bossName);
-        if (runningStates[tokenId].bossName) {
-          addLog(
-            tokenId,
-            tokenName,
-            `BOSS：${runningStates[tokenId].bossName}`,
-            "info",
-          );
-        }
-      } catch (levelError) {
-        addLog(
-          tokenId,
-          tokenName,
-          `获取BOSS信息失败：${sanitizeError(levelError)}`,
-          "info",
-        );
-      }
-    }
-    // 启动时查询火把状态
-    await fetchTorchInfo(tokenId, tokenName, { silent: true });
-  } catch (error) {
-    addLog(
-      tokenId,
-      tokenName,
-      `获取当前关卡失败：${sanitizeError(error)}`,
-      "warning",
+    const roleBody = responseBody(roleInfo);
+    const level = pickNumber(
+      roleBody.levelId,
+      roleBody.body?.levelId,
+      roleBody.currLevel,
     );
-  }
+    const bossName =
+      roleBody.bossName ||
+      roleBody.body?.bossName ||
+      roleBody.role?.bossName ||
+      "";
+    if (level === null) {
+      state.lastError = "未获取到推图数据（缺少关卡信息）";
+      addLog(
+        tokenId,
+        tokenName,
+        "未获取到推图数据（levelId 为空），已停止本次推图，请检查账号状态或稍后重试",
+        "error",
+      );
+      return;
+    }
+    applyLevel(state, level, bossName);
+    addLog(tokenId, tokenName, `当前关卡：${level}`, "info");
+    if (bossName) addLog(tokenId, tokenName, `BOSS：${bossName}`, "info");
 
-  try {
+    await fetchTorchInfo(tokenId, tokenName, { silent: true });
+
     while (runningStates[tokenId] && !runningStates[tokenId].stopFlag) {
-      const state = runningStates[tokenId];
-      // 周期性刷新火把
-      if (Date.now() - (state.lastTorchFetch || 0) > TORCH_REFRESH_INTERVAL) {
+      const current = runningStates[tokenId];
+      if (Date.now() - (current.lastTorchFetch || 0) > TORCH_REFRESH_INTERVAL) {
         fetchTorchInfo(tokenId, tokenName, { silent: true }).catch(() => {});
       }
 
       const result = await runOneBattle(tokenId, tokenName);
       if (result.stopped) break;
-
-      if (!state || state.stopFlag) break;
+      if (!runningStates[tokenId] || runningStates[tokenId].stopFlag) break;
 
       if (!result.success) {
-        if (state.retries >= state.maxRetries) break;
         await sleep(3000);
       } else if (!autoContinue.value) {
         addLog(tokenId, tokenName, "自动继续已关闭，推图暂停", "warning");
-        state.stopFlag = true;
+        current.stopFlag = true;
         break;
       }
 
@@ -1272,23 +1458,36 @@ async function startOne(tokenId) {
   } catch (error) {
     addLog(tokenId, tokenName, `推图异常：${sanitizeError(error)}`, "error");
   } finally {
-    const state = runningStates[tokenId];
-    if (state) {
-      state.running = false;
-      state.countdown = 0;
-      const elapsed = Math.round((Date.now() - state.startTime) / 1000);
+    const finalState = runningStates[tokenId];
+    if (finalState) {
+      finalState.running = false;
+      finalState.paused = false;
+      finalState.countdown = 0;
+      const elapsed = Math.round((Date.now() - finalState.startTime) / 1000);
+      const summary = finalState.circuit?.summary?.() || {};
       addLog(
         tokenId,
         tokenName,
-        `推图结束：${state.wins}胜 ${state.losses}败，共 ${state.battles} 场，耗时 ${elapsed}s`,
-        state.wins > 0 ? "success" : "warning",
+        `推图结束：${finalState.wins}胜 ${finalState.losses}败，共 ${finalState.battles} 场，耗时 ${elapsed}s${
+          typeof summary.winRate === "number"
+            ? `（胜率 ${(summary.winRate * 100).toFixed(1)}%）`
+            : ""
+        }`,
+        finalState.wins > 0 ? "success" : "warning",
       );
-      // 推图结束后再次查询火把状态
       try {
         if (isConnected(tokenId)) {
           await fetchTorchInfo(tokenId, tokenName, { silent: true });
         }
       } catch {}
+    }
+
+    runtimeCoordinator.markPushEnd();
+    if (finalState?.ownsSlot) {
+      releaseConnectionSlot();
+      closeConnectionIfUnused(tokenStore, tokenId, "push");
+    } else {
+      releaseConnectionToken(tokenId, "push");
     }
   }
 }
@@ -1308,10 +1507,14 @@ function stopOne(tokenId) {
   if (state) {
     state.stopFlag = true;
     addLog(tokenId, tokenName, "手动停止推图", "warning");
+    // 连接立即释放，让停止操作不必等当前这场战斗结束；
+    // 但若批量页/其他页面仍在使用同一连接，则保留。
+    if (state.ownsSlot) {
+      releaseConnectionSlot();
+      state.ownsSlot = false;
+    }
+    closeConnectionIfUnused(tokenStore, tokenId, "push");
   }
-  try {
-    tokenStore.closeWebSocketConnection(tokenId);
-  } catch {}
 }
 
 function stopSelected() {

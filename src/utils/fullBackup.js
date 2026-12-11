@@ -236,6 +236,11 @@ async function collectIndexedDB() {
   const result = {};
   for (const [dbName, schema] of Object.entries(IDB_SCHEMA)) {
     const stores = await readAllStores(dbName, schema);
+    // 全局日志是运行期临时数据，体积大且无恢复价值，不进入备份。
+    if (Array.isArray(stores.kv))
+      stores.kv = stores.kv.filter(
+        (row) => !String(row?.key || "").startsWith("globalLogCenter"),
+      );
     if (Object.keys(stores).length > 0) result[dbName] = stores;
   }
   return result;

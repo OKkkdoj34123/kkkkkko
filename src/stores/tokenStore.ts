@@ -14,6 +14,7 @@ import {
   setAuthUserRateLimiterCallback,
   transformToken,
 } from "@/utils/token";
+import { createTokenId, isSameAccount } from "@/utils/tokenIdentity";
 import {
   refreshTokenFromCombUser,
   roleIndexFromServerId,
@@ -214,15 +215,15 @@ export const useTokenStore = defineStore("tokens", () => {
 
   // Token管理
   /**
-   * Persist a token record under its existing byte-derived identity.
+   * 写入账号：同一账号（同 id / 同 token / 同角色+区服）就地更新，避免重复条目，
+   * 也保证定时任务里记录的 tokenId 继续有效。
    * @param {TokenData} tokenData Imported credential and role metadata.
    * @returns {TokenData} Stored token record.
    */
   const addToken = (tokenData: TokenData) => {
-    const id =
-      tokenData.id ||
-      `token_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    const newToken = {
+    // 稳定身份：未显式给 id 时按 Token 内容做指纹，重复导入仍命中同一条记录。
+    const id = tokenData.id || createTokenId(tokenData.token);
+    const candidate = {
       id,
       name: tokenData.name,
       token: tokenData.token, // 保存原始Base64 token
@@ -244,8 +245,22 @@ export const useTokenStore = defineStore("tokens", () => {
       roleIndex: tokenData.roleIndex ?? null,
     };
 
-    gameTokens.value.push(newToken);
-    return newToken;
+    const existing = gameTokens.value.find((token) =>
+      isSameAccount(token, candidate),
+    );
+    if (existing) {
+      // 保留原 id / createdAt，其余字段以最新导入为准；立即可用于既有定时任务。
+      updateToken(existing.id, {
+        ...candidate,
+        id: existing.id,
+        createdAt: existing.createdAt,
+        updatedAt: new Date().toISOString(),
+      });
+      return gameTokens.value.find((token) => token.id === existing.id)!;
+    }
+
+    gameTokens.value.push(candidate);
+    return candidate;
   };
 
   /**

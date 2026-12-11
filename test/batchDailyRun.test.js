@@ -8,6 +8,9 @@ import { loadModule } from "./helpers/loadModule.js";
 const connectionModule = await loadModule(
   new URL("../src/utils/batch/connectionManager.js", import.meta.url),
 );
+const lifecycleModule = await loadModule(
+  new URL("../src/utils/connectionLifecycle.js", import.meta.url),
+);
 
 const component = await readFile(
   new URL("../src/views/BatchDailyTasks.vue", import.meta.url),
@@ -26,7 +29,12 @@ const names = new Set([
   "waitForConnectionSlot",
   "releaseConnectionSlot",
   "ensureConnection",
+  "sleep",
+  "waitWithStop",
+  "runDailyForToken",
+  "runBatchSession",
   "startBatch",
+  "startBatchInGroups",
 ]);
 
 /** Collect the identifiers bound by a declaration, including destructuring. */
@@ -61,8 +69,42 @@ function fixture({
   const state = { runs: 0, closed: 0, connected };
   // The shared manager owns one process-wide slot counter; reset it per case.
   connectionModule.connectionQueue.active = 1;
+  lifecycleModule.resetConnectionRefs();
   const context = {
     createConnectionManager: connectionModule.createConnectionManager,
+    connectionQueue: connectionModule.connectionQueue,
+    retainConnection: lifecycleModule.retainConnection,
+    releaseConnectionToken: lifecycleModule.releaseConnectionToken,
+    closeConnectionIfUnused: (_store, tokenId, owner) =>
+      lifecycleModule.closeConnectionIfUnused(
+        context.tokenStore,
+        tokenId,
+        owner,
+      ),
+    runtimeCoordinator: {
+      snapshot: () => ({ taskRunning: null }),
+      markTaskStart() {},
+      markTaskEnd() {},
+      markPushStart() {},
+      markPushEnd() {},
+      setScheduledTimes() {},
+      canPush: () => ({
+        allowed: true,
+        reason: "",
+        window: "idle",
+        remainingMs: null,
+      }),
+    },
+    chunkByPlan: (items, config) => ({
+      config,
+      groups: [
+        {
+          index: 0,
+          delayBeforeMs: 0,
+          items: Array.isArray(items) ? items.slice() : [],
+        },
+      ],
+    }),
     selectedTokens: { value: ["account-a"] },
     tokens: {
       value: [{ id: "account-a", name: "Test account", token: "fixture" }],
@@ -105,7 +147,7 @@ function fixture({
   };
   vm.createContext(context);
   vm.runInContext(
-    `${declarations}\nglobalThis.api = { startBatch, waitForConnectionSlot: connectionManager.waitForConnectionSlot };`,
+    `${declarations}\nglobalThis.api = { startBatch, startBatchInGroups, waitForConnectionSlot: connectionManager.waitForConnectionSlot };`,
     context,
   );
   return {

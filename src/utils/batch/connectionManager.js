@@ -13,6 +13,44 @@ const SLOT_POLL_MS = 1000;
 const CONNECTION_POLL_MS = 500;
 
 /**
+ * 申请一个连接槽位（推关页与批量页共用同一队列）。
+ * @param {object} [options] 参数。
+ * @param {number} [options.maxActive] 允许的最大并发连接数。
+ * @param {Function} [options.shouldStop] 返回 true 时放弃等待并抛出 interrupted 错误。
+ * @returns {Promise<number>} 当前占用的槽位数量。
+ * @throws {Error} 取消时抛出带 interrupted 标记的错误。
+ */
+export async function acquireConnectionSlot({
+  maxActive = 2,
+  shouldStop = () => false,
+} = {}) {
+  const assertNotStopped = () => {
+    if (shouldStop()) {
+      const error = new Error("任务已停止，取消等待连接");
+      error.interrupted = true;
+      throw error;
+    }
+  };
+
+  while (connectionQueue.active >= maxActive) {
+    assertNotStopped();
+    await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
+  }
+  assertNotStopped();
+  connectionQueue.active++;
+  return connectionQueue.active;
+}
+
+/**
+ * 释放一个连接槽位（重复释放不会把计数压成负数）。
+ * @returns {number} 释放后的占用数量。
+ */
+export function releaseConnectionSlot() {
+  if (connectionQueue.active > 0) connectionQueue.active--;
+  return connectionQueue.active;
+}
+
+/**
  * 创建连接管理器
  * @param {object} options - 配置选项
  * @param {object} options.tokenStore - Token存储
@@ -31,37 +69,15 @@ export function createConnectionManager({
     addLog?.({ time: new Date().toLocaleTimeString(), message, type });
   };
 
-  /** 停止批量任务后不再排队，避免无限等待。 */
-  const assertNotStopped = () => {
-    if (shouldStop()) {
-      const error = new Error("批量任务已停止，取消等待连接");
-      error.interrupted = true;
-      throw error;
-    }
-  };
-
   /**
-   * 等待连接槽位
-   * @throws {Error} 任务已停止时抛出 interrupted 错误
+   * 等待连接槽位（与推关页共用同一全局队列）
+   * @returns {Promise<number>} 当前占用的槽位数量。
    */
-  const waitForConnectionSlot = async () => {
-    while (connectionQueue.active >= batchSettings.maxActive) {
-      assertNotStopped();
-      await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
-    }
-    assertNotStopped();
-    connectionQueue.active++;
-    return connectionQueue.active;
-  };
-
-  /**
-   * 释放连接槽位（重复释放不会把计数压成负数）
-   */
-  const releaseConnectionSlot = () => {
-    if (connectionQueue.active > 0) {
-      connectionQueue.active--;
-    }
-  };
+  const waitForConnectionSlot = () =>
+    acquireConnectionSlot({
+      maxActive: batchSettings.maxActive,
+      shouldStop,
+    });
 
   /**
    * 等待连接建立

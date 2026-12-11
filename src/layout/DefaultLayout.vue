@@ -226,8 +226,14 @@
       </div>
     </n-drawer>
     <div class="main">
-      <router-view />
+      <!-- 推关与批量日常需要常驻：切到别的页面时定时调度与推关循环不能停。 -->
+      <router-view v-slot="{ Component }">
+        <keep-alive :include="['BatchDailyTasks', 'PushingLevels']">
+          <component :is="Component" />
+        </keep-alive>
+      </router-view>
     </div>
+    <GlobalLogCenter />
   </div>
 </template>
 
@@ -249,6 +255,7 @@ import { useMessage } from "naive-ui";
 import { ref } from "vue";
 
 import { useRouter } from "vue-router";
+import GlobalLogCenter from "@/components/Common/GlobalLogCenter.vue";
 import ThemeToggle from "@/components/Common/ThemeToggle.vue";
 import { selectedToken, useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";

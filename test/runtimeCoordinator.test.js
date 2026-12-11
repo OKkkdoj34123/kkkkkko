@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  createRuntimeCoordinator,
+  RUNTIME_WINDOW,
+} from "../src/utils/runtimeCoordinator.js";
+
+const NOW = 1_700_000_000_000;
+
+test("pushing is allowed when no scheduled task is configured", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  const decision = coordinator.canPush(NOW);
+  assert.equal(decision.allowed, true);
+  assert.equal(decision.window, RUNTIME_WINDOW.IDLE);
+});
+
+test("pushing pauses inside the lead window before a scheduled task", () => {
+  const coordinator = createRuntimeCoordinator({
+    pauseLeadMs: 5 * 60 * 1000,
+    now: () => NOW,
+  });
+  coordinator.setScheduledTimes([NOW + 2 * 60 * 1000]);
+  const decision = coordinator.canPush(NOW);
+  assert.equal(decision.allowed, false);
+  assert.equal(decision.window, RUNTIME_WINDOW.PAUSED);
+  assert.match(decision.reason, /下一个定时任务/);
+});
+
+test("pushing resumes once the scheduled task is far enough away", () => {
+  const coordinator = createRuntimeCoordinator({
+    pauseLeadMs: 5 * 60 * 1000,
+    now: () => NOW,
+  });
+  coordinator.setScheduledTimes([NOW + 30 * 60 * 1000]);
+  assert.equal(coordinator.canPush(NOW).allowed, true);
+});
+
+test("a running task blocks pushing and clearing it resumes", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markPushStart();
+  coordinator.markTaskStart("日常任务");
+  const blocked = coordinator.canPush(NOW);
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reason, /日常任务/);
+
+  coordinator.markTaskEnd();
+  assert.equal(coordinator.canPush(NOW).allowed, true);
+  coordinator.markPushEnd();
+});
+
+test("the nearest scheduled time wins when several are configured", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.setScheduledTimes([NOW + 60 * 60 * 1000, NOW + 10 * 60 * 1000]);
+  assert.equal(coordinator.snapshot(NOW).nextTaskAt, NOW + 10 * 60 * 1000);
+});
+
+test("emptying the schedule restores pushing", () => {
+  const coordinator = createRuntimeCoordinator({
+    pauseLeadMs: 5 * 60 * 1000,
+    now: () => NOW,
+  });
+  coordinator.setScheduledTimes([NOW + 60 * 1000]);
+  assert.equal(coordinator.canPush(NOW).allowed, false);
+  coordinator.setScheduledTimes([]);
+  assert.equal(coordinator.canPush(NOW).allowed, true);
+  assert.equal(coordinator.snapshot(NOW).nextTaskAt, null);
+});
+
+test("state changes are reported once per transition", () => {
+  const seen = [];
+  const coordinator = createRuntimeCoordinator({
+    onChange: (snap) => seen.push(snap.window),
+    now: () => NOW,
+  });
+  coordinator.setScheduledTimes([NOW + 60 * 60 * 1000]);
+  coordinator.markPushStart();
+  coordinator.markPushEnd();
+  assert.deepEqual(seen, [
+    RUNTIME_WINDOW.IDLE,
+    RUNTIME_WINDOW.PUSH,
+    RUNTIME_WINDOW.IDLE,
+  ]);
+});

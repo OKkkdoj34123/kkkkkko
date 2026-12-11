@@ -124,6 +124,24 @@ Persists only the validated task subset (a few KB) instead of the 15 MB bundle:
 #### 9. Game Runtime Loading (`public/xyzw-runtime/`)
 The Cocos runtime (`cocos2d-js-min.js`, `game-defines.js`, `index.js`, ~4 MB) is a plain global script used only by token/BIN flows. It is served as a static asset with `defer` instead of being imported from `src/`, so it no longer inflates the application entry chunk (2.78 MB → 132 KB).
 
+#### 10. Runtime Coordination (`src/utils/runtimeCoordinator.js`)
+Time-sharing between main-line pushing and scheduled tasks:
+- **Push Window**: `canPush()` denies pushing within `pauseLeadMs` (default 5 min) of the next scheduled task or while one is running
+- **Signal Sources**: batch page publishes next-run timestamps; the serial queue marks task start/end
+- **Keep-alive**: `PushingLevels` and `BatchDailyTasks` are kept alive by the layout so both can run in one tab
+
+#### 11. Scheduled Task Queue (`src/utils/batch/serialQueue.js`)
+Single-consumer FIFO queue: dedupes by key, reports queue position, cancels waiting items, exposes `whenIdle()`. A running task always finishes before the next one starts.
+
+#### 12. Push Circuit Breaker (`src/utils/pushCircuit.js`)
+Stops runaway pushing: consecutive losses, no-win totals, low rolling win rate, no level progress, and repeated missing battle data — each with a human readable reason.
+
+#### 13. Global Log Center (`src/utils/logCenterCore.js` + `src/stores/logCenter.js`)
+Ring buffer with three categories (`push` / `daily` / `schedule`), level and account filters, IndexedDB persistence, rendered by `GlobalLogCenter.vue` in the layout.
+
+#### 14. Connection Lifecycle (`src/utils/connectionLifecycle.js`)
+Reference counting per account: pages retain/release, and the socket is closed only when the last owner releases it, so pushing and batch runs no longer disconnect each other.
+
 ### Data Flow Architecture
 
 ```
