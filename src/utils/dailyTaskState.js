@@ -1,12 +1,20 @@
+import {
+  describeConfigError,
+  downloadOfficialConfig,
+  isValidConfigVersion,
+} from "./officialTaskConfig.js";
+import {
+  readCachedTaskConfig,
+  writeCachedTaskConfig,
+} from "./taskConfigCache.js";
+
+/** Server hash -> in-flight/loaded config promise, with a refresh window. */
 const configsByVersion = new Map();
+const CONFIG_CACHE_TTL_MS = 30 * 60 * 1000;
 const activeTokenRuns = new Set();
 
 // The official HangUpInviteDialog exposes four help slots, independently of daily tasks.
 const HANG_UP_HELP_SLOTS = 4;
-
-// Official resource CDN hosting the immutable daily-task configuration bundles.
-const CONFIG_CDN = "https://xxz-xyzw-res.hortorgames.com";
-const CONFIG_VERSION_PATTERN = /^[\w-]+$/;
 
 /**
  * Keep daily and hang-up operations for one account from overlapping.
@@ -154,40 +162,34 @@ export async function fillHangUpTime({
 }
 
 /**
- * Fetch and validate one published configuration bundle.
- * @param {Function} fetchConfig Fetch implementation for the official CDN.
- * @param {string} version Published data-bundle version.
- * @returns {Promise<object>} Validated task and reward configuration.
- * @throws {Error} With `status` set when the CDN rejects the request.
- */
-async function fetchValidatedConfig(fetchConfig, version) {
-  const response = await fetchConfig(
-    `${CONFIG_CDN}/data/${version}/config.json`,
-    { signal: AbortSignal.timeout(30000) },
-  );
-  if (!response.ok) {
-    const error = new Error("官方任务配置读取失败");
-    error.status = response.status;
-    throw error;
-  }
-  return validateDailyTaskConfig(await response.json());
-}
-
-/**
  * Load task targets from the official data version returned by the game server.
  * Only immutable configuration is cached; role progress is never cached here.
- * The server may advertise a bundle version the CDN no longer hosts (404); in
- * that case fall back to the CDN's own published version so daily tasks still run.
+ *
+ * The server hash is not always deployed on the resource CDN (for example while a
+ * data bundle is rolling out). `downloadOfficialConfig` therefore falls back to the
+ * CDN-published `data/version.json` index instead of aborting the task run.
  * @param {object} tokenStore Live command transport.
  * @param {string} tokenId Selected account identity.
  * @param {Function} [fetchConfig] Fetch implementation for the official CDN.
+ * @param {object} [options] Optional lookup tuning.
+ * @param {boolean} [options.allowCachedConfig] Fall back to the last validated snapshot when every source fails.
+ * @param {string[]} [options.hosts] Resource hosts tried in order.
+ * @param {number} [options.timeoutMs] Per-request timeout in milliseconds.
+ * @param {Function} [options.onDiagnostic] Receives retry, fallback and cache events.
  * @returns {Promise<object>} Validated task definitions and point-reward thresholds.
  */
 export async function loadDailyTaskConfig(
   tokenStore,
   tokenId,
   fetchConfig = globalThis.fetch,
+  options = {},
 ) {
+  const {
+    allowCachedConfig = false,
+    hosts,
+    timeoutMs,
+    onDiagnostic = () => {},
+  } = options;
   const response = await tokenStore.sendMessageWithPromise(
     tokenId,
     "system_getdatabundlever",
@@ -195,39 +197,64 @@ export async function loadDailyTaskConfig(
     15000,
   );
   const version = response?.dataBundleVer;
-  if (typeof version !== "string" || !CONFIG_VERSION_PATTERN.test(version))
+  if (!isValidConfigVersion(version))
     throw new Error("服务器未提供有效的任务配置版本");
-  if (!configsByVersion.has(version)) {
-    const loading = (async () => {
-      try {
-        return await fetchValidatedConfig(fetchConfig, version);
-      } catch (error) {
-        if (error.status !== 404) throw error;
-        const versionResponse = await fetchConfig(
-          `${CONFIG_CDN}/data/version.json`,
-          { signal: AbortSignal.timeout(30000) },
-        );
-        if (!versionResponse.ok) throw new Error("官方任务配置读取失败");
-        const cdnVersion = (await versionResponse.json())?.version;
-        if (
-          typeof cdnVersion !== "string" ||
-          !CONFIG_VERSION_PATTERN.test(cdnVersion) ||
-          cdnVersion === version
-        )
-          throw new Error("官方任务配置读取失败");
-        return await fetchValidatedConfig(fetchConfig, cdnVersion);
-      }
-    })();
-    configsByVersion.set(version, loading);
-    loading.catch(() => {
-      if (configsByVersion.get(version) === loading)
-        configsByVersion.delete(version);
-    });
-    for (const key of configsByVersion.keys()) {
-      if (key !== version) configsByVersion.delete(key);
+
+  const cached = configsByVersion.get(version);
+  if (cached && Date.now() - cached.createdAt < CONFIG_CACHE_TTL_MS)
+    return cached.promise;
+
+  const loading = (async () => {
+    try {
+      const downloaded = await downloadOfficialConfig({
+        serverVersion: version,
+        fetchImpl: fetchConfig,
+        hosts,
+        timeoutMs,
+        onDiagnostic,
+      });
+      const validated = validateDailyTaskConfig(downloaded.config);
+      // Persisting the compact subset is best effort; it never blocks a run.
+      writeCachedTaskConfig({ config: validated, version: downloaded.version });
+      return {
+        ...validated,
+        configVersion: downloaded.version,
+        configSource: downloaded.source,
+        configUrl: downloaded.url,
+      };
+    } catch (error) {
+      const failure = new Error(
+        `官方任务配置读取失败：${describeConfigError(error)}`,
+      );
+      failure.configError = error;
+      if (!allowCachedConfig) throw failure;
+
+      const snapshot = await readCachedTaskConfig();
+      if (!snapshot) throw failure;
+      onDiagnostic({
+        type: "cache-fallback",
+        error,
+        version: snapshot.version,
+      });
+      return {
+        ...snapshot.config,
+        configVersion: snapshot.version,
+        configSource: "cache",
+        degraded: true,
+        degradedReason: failure.message,
+      };
     }
+  })();
+
+  configsByVersion.set(version, { promise: loading, createdAt: Date.now() });
+  loading.catch(() => {
+    if (configsByVersion.get(version)?.promise === loading)
+      configsByVersion.delete(version);
+  });
+  for (const key of configsByVersion.keys()) {
+    if (key !== version) configsByVersion.delete(key);
   }
-  return configsByVersion.get(version);
+  return loading;
 }
 
 /**

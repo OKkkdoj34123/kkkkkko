@@ -131,8 +131,8 @@
           <div class="section-head">
             <span class="section-title">俱乐部资料</span>
           </div>
-          <NTabs v-model:value="activeTab" type="line" animated>
-            <NTabPane
+          <n-tabs v-model:value="activeTab" type="line" animated>
+            <n-tab-pane
               name="overview"
               tab="概览"
               display-directive="show:lazy"
@@ -355,10 +355,9 @@
                   </NGi>
                 </NGrid>
               </div>
-            </NTabPane>
+            </n-tab-pane>
 
-            <NTabPane name="members" display-directive="show:lazy">
-              <template #tab>成员</template>
+            <n-tab-pane name="members" tab="成员" display-directive="show:lazy">
               <div class="members" ref="exportDom">
                 <NDataTable
                   :columns="memberColumns"
@@ -372,24 +371,24 @@
                   style="height: 600px"
                 />
               </div>
-            </NTabPane>
+            </n-tab-pane>
 
-            <NTabPane
+            <n-tab-pane
               name="history"
               tab="俱乐部历史战绩"
               display-directive="show:lazy"
             >
               <ClubHistoryRecords inline />
-            </NTabPane>
+            </n-tab-pane>
 
-            <NTabPane
+            <n-tab-pane
               name="weirdtower"
               tab="怪异塔信息"
               display-directive="show:lazy"
             >
               <ClubWeirdTowerInfo inline />
-            </NTabPane>
-          </NTabs>
+            </n-tab-pane>
+          </n-tabs>
         </div>
 
         <!-- 右：盐场岛屿信息（所在岛屿 + 岛屿体系 + 实时榜单） -->
@@ -730,8 +729,6 @@ import {
   NModal,
   NSpace,
   NStatistic,
-  NTabPane,
-  NTabs,
   NTag,
   NThing,
   useDialog,

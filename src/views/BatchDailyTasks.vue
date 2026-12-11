@@ -314,9 +314,8 @@
 
         <!-- Batch Functions -->
         <n-card title="批量功能列表" style="margin-top: 16px">
-          <NTabs type="line" animated>
-            <NTabPane name="daily">
-              <template #tab>日常</template>
+          <n-tabs type="line" animated>
+            <n-tab-pane name="daily" tab="日常">
               <n-space>
                 <n-button
                   size="small"
@@ -427,9 +426,8 @@
                   一键玄武赐福
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="dungeon">
-              <template #tab>副本</template>
+            </n-tab-pane>
+            <n-tab-pane name="dungeon" tab="副本">
               <n-space>
                 <n-button
                   size="small"
@@ -495,9 +493,8 @@
                   逐鹿盐山竞猜
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="baoku">
-              <template #tab>宝库</template>
+            </n-tab-pane>
+            <n-tab-pane name="baoku" tab="宝库">
               <n-space>
                 <n-button
                   size="small"
@@ -522,9 +519,8 @@
                   一键宝库4,5层
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="weirdTower">
-              <template #tab>怪异塔</template>
+            </n-tab-pane>
+            <n-tab-pane name="weirdTower" tab="怪异塔">
               <n-space>
                 <n-input-number
                   v-model:value="weirdTowerMaxClimb"
@@ -582,9 +578,8 @@
                   一键领取怪异塔免费道具
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="resource">
-              <template #tab>资源</template>
+            </n-tab-pane>
+            <n-tab-pane name="resource" tab="资源">
               <n-space>
                 <n-button
                   size="small"
@@ -664,9 +659,8 @@
                   一键购买俱乐部5皮肤币
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="legacy">
-              <template #tab>功法</template>
+            </n-tab-pane>
+            <n-tab-pane name="legacy" tab="功法">
               <n-space>
                 <n-button
                   size="small"
@@ -683,9 +677,8 @@
                   批量功法残卷赠送
                 </n-button>
               </n-space>
-            </NTabPane>
-            <NTabPane name="monthly">
-              <template #tab>月度</template>
+            </n-tab-pane>
+            <n-tab-pane name="monthly" tab="月度">
               <n-space>
                 <n-button
                   size="small"
@@ -718,8 +711,8 @@
                   月赛助威
                 </n-button>
               </n-space>
-            </NTabPane>
-          </NTabs>
+            </n-tab-pane>
+          </n-tabs>
         </n-card>
       </div>
 
@@ -2060,19 +2053,19 @@
             </div>
 
             <n-checkbox-group v-model:value="taskForm.selectedTasks">
-              <NTabs
+              <n-tabs
                 type="line"
                 animated
                 size="small"
                 pane-style="padding-top: 12px;"
                 default-value="daily"
               >
-                <NTabPane
+                <n-tab-pane
                   v-for="group in taskGroupDefinitions"
                   :key="group.name"
                   :name="group.name"
+                  :tab="group.label"
                 >
-                  <template #tab>{{ group.label }}</template>
                   <n-grid :cols="2" :x-gap="12" :y-gap="8">
                     <n-grid-item
                       v-for="task in groupedAvailableTasks[group.name]"
@@ -2083,16 +2076,16 @@
                       }}</n-checkbox>
                     </n-grid-item>
                   </n-grid>
-                </NTabPane>
+                </n-tab-pane>
 
-                <NTabPane
+                <n-tab-pane
                   v-if="
                     groupedAvailableTasks.other &&
                     groupedAvailableTasks.other.length > 0
                   "
                   name="other"
+                  tab="其他"
                 >
-                  <template #tab>其他</template>
                   <n-grid :cols="2" :x-gap="12" :y-gap="8">
                     <n-grid-item
                       v-for="task in groupedAvailableTasks.other"
@@ -2103,8 +2096,8 @@
                       }}</n-checkbox>
                     </n-grid-item>
                   </n-grid>
-                </NTabPane>
-              </NTabs>
+                </n-tab-pane>
+              </n-tabs>
             </n-checkbox-group>
           </div>
           <div
@@ -2548,75 +2541,6 @@
                   size="small"
                   style="width: 100px"
                 />
-              </div>
-              <div
-                class="setting-item"
-                style="
-                  flex-direction: row;
-                  justify-content: space-between;
-                  align-items: center;
-                "
-              >
-                <label class="setting-label"
-                  >后台保活（防后台节流，需保持浏览器开启）</label
-                >
-                <n-switch
-                  v-model:value="batchSettings.enableBackgroundKeepAlive"
-                />
-              </div>
-              <div
-                class="setting-item"
-                style="
-                  flex-direction: row;
-                  justify-content: space-between;
-                  align-items: center;
-                "
-                v-if="batchSettings.enableBackgroundKeepAlive"
-              >
-                <label class="setting-label">保活状态</label>
-                <span style="font-size: 12px; color: #999">{{
-                  keepAliveStatus
-                }}</span>
-              </div>
-              <div
-                class="setting-item"
-                style="
-                  flex-direction: row;
-                  justify-content: space-between;
-                  align-items: center;
-                "
-                v-if="batchSettings.enableBackgroundKeepAlive"
-              >
-                <label class="setting-label">保活音量</label>
-                <n-select
-                  v-model:value="batchSettings.keepAliveAudioLevel"
-                  :options="keepAliveLevelOptions"
-                  size="small"
-                  style="width: 100px"
-                />
-              </div>
-              <div
-                class="setting-item"
-                style="
-                  flex-direction: row;
-                  justify-content: space-between;
-                  align-items: center;
-                "
-              >
-                <label class="setting-label">补跑窗口(分钟)</label>
-                <n-input-number
-                  v-model:value="batchSettings.catchUpWindowMinutes"
-                  :min="0"
-                  :max="120"
-                  :step="5"
-                  size="small"
-                  style="width: 100px"
-                />
-              </div>
-              <div class="setting-item" style="width: 100%">
-                <span style="font-size: 12px; color: #999; line-height: 1.6">
-                  提示：保活通过播放人耳基本不可闻的微弱音频，让浏览器豁免后台节流（标签页出现喇叭图标属正常）。首次需点击页面任意处激活（浏览器自动播放策略）。游戏连接仅在任务执行时建立、执行完立即断开，不会常驻、不影响你手动玩。若“保活状态”提示仍被节流，请调高“保活音量”。需保持浏览器开启；若电脑进入睡眠任务仍会暂停，请在系统电源设置中关闭“接通电源时睡眠”，唤醒后由补跑窗口自动补执行。
-                </span>
               </div>
             </div>
           </n-grid-item>
@@ -3135,14 +3059,6 @@ import {
 } from "vue";
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
-import {
-  setKeepAliveEnabled as applyKeepAliveEnabled,
-  getKeepAliveState,
-  loadKeepAliveLevel,
-  setKeepAliveLevel,
-  startKeepAlive,
-  stopKeepAlive,
-} from "@/utils/backgroundKeepAlive.js";
 // Import batch task modules
 import {
   addTaskSaveLog,
@@ -3153,6 +3069,7 @@ import {
   calculateMonthProgress,
   calculateNextExecutionTime,
   calculateNextRuns,
+  createConnectionManager,
   createTasksApex,
   createTasksArena,
   createTasksBottle,
@@ -3171,6 +3088,7 @@ import {
   formatTimeDifference,
   getTodayStartSec,
   isTodayAvailable,
+  matchesCronExpression,
   pickArenaTargetId,
   validateCronExpression,
 } from "@/utils/batch";
@@ -3181,15 +3099,10 @@ import {
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
-
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
 import { isSameGameValue } from "@/utils/gameValue.js";
-import {
-  createThrottleResistantInterval,
-  isTickThrottled,
-} from "@/utils/schedulerWorker.js";
-import { findMissedRunTime } from "@/utils/taskCatchUp.js";
+
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
 // Initialize token store, message service, and task runner
@@ -3769,24 +3682,7 @@ const batchSettings = reactive({
   // 页面刷新配置
   enableRefresh: false,
   refreshInterval: 360, // 分钟
-  // 后台保活与错过任务补跑配置
-  enableBackgroundKeepAlive: true,
-  keepAliveAudioLevel: "medium", // 保活音量档位：low/medium/high
-  catchUpWindowMinutes: 10, // 页面恢复后补跑错过任务的时间窗口（分钟）
 });
-
-// 后台保活状态（供设置面板展示）
-const keepAliveStatus = ref("未启用");
-// 节流自检：后台仍被节流（保活可能未生效）时为 true
-const keepAliveThrottled = ref(false);
-// 上一次调度 tick 的时间戳，用于节流自检
-let lastSchedulerTickTs = 0;
-// 保活音量档位选项
-const keepAliveLevelOptions = [
-  { label: "低", value: "low" },
-  { label: "中", value: "medium" },
-  { label: "高", value: "high" },
-];
 
 // Load batch settings from localStorage
 const loadBatchSettings = () => {
@@ -3828,42 +3724,6 @@ const openBatchSettings = () => {
 
 // Load settings on component mount
 loadBatchSettings();
-
-// 同步后台保活开关与音量档位到保活模块，并定期刷新状态展示
-applyKeepAliveEnabled(batchSettings.enableBackgroundKeepAlive !== false);
-setKeepAliveLevel(batchSettings.keepAliveAudioLevel || loadKeepAliveLevel());
-let keepAliveStatusTimer = setInterval(() => {
-  const state = getKeepAliveState();
-  if (!state.enabled) {
-    keepAliveStatus.value = "已关闭";
-  } else if (!state.supported) {
-    keepAliveStatus.value = "当前浏览器不支持";
-  } else if (state.audioState === "running") {
-    keepAliveStatus.value = keepAliveThrottled.value
-      ? "运行中（后台仍被节流，请调高保活音量）"
-      : "运行中";
-  } else if (state.audioState === "suspended") {
-    keepAliveStatus.value = "待激活（点击页面任意处）";
-  } else {
-    keepAliveStatus.value = "未启用";
-  }
-}, 2000);
-
-// 保活开关变化时立即生效
-watch(
-  () => batchSettings.enableBackgroundKeepAlive,
-  (val) => {
-    applyKeepAliveEnabled(val !== false);
-  },
-);
-
-// 保活音量档位变化时立即生效
-watch(
-  () => batchSettings.keepAliveAudioLevel,
-  (val) => {
-    setKeepAliveLevel(val);
-  },
-);
 
 // ======================
 // Legacy Gift Feature
@@ -4263,15 +4123,6 @@ const toggleTaskEnabled = (taskId, enabled) => {
       message: `=== 定时任务 ${task.name} 已${enabled ? "启用" : "禁用"} ===`,
       type: "info",
     });
-    // 启用任务时同步启动后台保活（开关处于用户手势上下文，可激活音频）
-    if (enabled && batchSettings.enableBackgroundKeepAlive !== false) {
-      startKeepAlive();
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: "后台保活已启用（页面切到后台也能按时执行定时任务）",
-        type: "info",
-      });
-    }
   }
 };
 
@@ -4622,10 +4473,10 @@ const pageLoadTime = Date.now();
 
 // Health check for the scheduler
 const healthCheck = () => {
-  // If scheduler is not running, restart it
-  if (!intervalId.value || !intervalId.value.alive?.()) {
+  // If interval is not running, restart it
+  if (!intervalId.value) {
     console.error(
-      `[${new Date().toISOString()}] Task scheduler is not running, restarting...`,
+      `[${new Date().toISOString()}] Task scheduler interval is not running, restarting...`,
     );
     startScheduler();
   }
@@ -4665,97 +4516,98 @@ const healthCheck = () => {
   }
 };
 
-// 调度器单次检查逻辑（由 Worker 驱动，后台不受定时器节流影响）
-const schedulerTick = () => {
-  try {
-    const now = new Date();
-
-    // 节流自检：隐藏态下若两次 tick 间隔远超预期，说明保活未成功豁免节流
-    const nowTs = now.getTime();
-    keepAliveThrottled.value = isTickThrottled(
-      lastSchedulerTickTs,
-      nowTs,
-      10000,
-      typeof document !== "undefined" && document.hidden === true,
-    );
-    lastSchedulerTickTs = nowTs;
-
-    // Don't skip all tasks if isRunning is true, just skip individual task execution if already running
-    const tasksToRun = scheduledTasks.value.filter((task) => task.enabled);
-
-    if (tasksToRun.length === 0) {
-      return;
-    }
-
-    // 补跑窗口：覆盖页面后台被节流/冻结、电脑睡眠唤醒后错过的执行分钟
-    const catchUpWindow = Number(batchSettings.catchUpWindowMinutes) || 0;
-
-    tasksToRun.forEach((task) => {
-      // 在当前分钟 + 补跑窗口内查找应执行的时间点（无窗口时等价于原精确分钟匹配）
-      const runTime = findMissedRunTime(task, now, catchUpWindow);
-      if (!runTime) {
-        return;
-      }
-
-      // Check if the task was already executed for the matched minute to avoid duplicate execution
-      const taskExecutionKey = `${task.id}_${runTime.getDate()}_${runTime.getHours()}_${runTime.getMinutes()}`;
-      const lastExecutionKey = localStorage.getItem(
-        `lastTaskExecution_${task.id}`,
-      );
-
-      if (lastExecutionKey === taskExecutionKey) {
-        // 该分钟已执行过，跳过（不重复记日志，保持日志干净）
-        return;
-      }
-
-      if (runTime.getTime() < now.getTime() - 60 * 1000) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== 检测到定时任务 ${task.name} 错过执行时间 ${runTime.toLocaleTimeString("zh-CN", { hour12: false })}，开始补跑 ===`,
-          type: "warning",
-        });
-      }
-
-      // Update last execution time
-      localStorage.setItem(`lastTaskExecution_${task.id}`, taskExecutionKey);
-
-      // Execute the task
-      lastTaskExecution = Date.now();
-      executeScheduledTask(task);
-    });
-  } catch (error) {
-    console.error(
-      `[${new Date().toISOString()}] Error in task scheduler:`,
-      error,
-    );
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `=== 定时任务调度服务发生错误: ${error.message} ===`,
-      type: "error",
-    });
-  }
-};
-
 // Start the scheduler
 const startScheduler = () => {
-  // Stop any existing scheduler first
+  // Clear any existing interval first
   if (intervalId.value) {
-    intervalId.value.stop?.();
-    intervalId.value = null;
+    clearInterval(intervalId.value);
   }
 
-  // 使用 Web Worker 驱动的抗节流定时器，每 10 秒检查一次；
-  // Worker 不可用时自动退回 setInterval + 漂移检测
-  intervalId.value = createThrottleResistantInterval(schedulerTick, 10000);
-};
+  // Check every 10 seconds instead of 60 seconds for more timely task execution
+  intervalId.value = setInterval(() => {
+    try {
+      const now = new Date();
+      const currentTime = now.toLocaleTimeString("zh-CN", {
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
 
-// 页面从后台/睡眠恢复可见时，立即补一次调度检查
-const handleVisibilityChange = () => {
-  if (document.visibilityState === "visible") {
-    schedulerTick();
-  }
+      // Don't skip all tasks if isRunning is true, just skip individual task execution if already running
+      const tasksToRun = scheduledTasks.value.filter((task) => task.enabled);
+
+      if (tasksToRun.length === 0) {
+        return;
+      }
+
+      tasksToRun.forEach((task) => {
+        let shouldRun = false;
+
+        if (task.runType === "daily") {
+          // Check if current time matches the scheduled time
+          const taskTime = task.runTime;
+          const nowTime = now.toLocaleTimeString("zh-CN", {
+            hour12: false,
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          shouldRun = nowTime === taskTime;
+        } else if (task.runType === "cron") {
+          // Improved cron expression parsing using shared utility
+          try {
+            shouldRun = matchesCronExpression(task.cronExpression, now);
+          } catch (error) {
+            console.error(
+              `[${new Date().toISOString()}] Error parsing cron expression ${task.cronExpression}:`,
+              error,
+            );
+            addLog({
+              time: currentTime,
+              message: `=== 解析定时任务 ${task.name} 的Cron表达式失败: ${error.message} ===`,
+              type: "error",
+            });
+            return;
+          }
+        }
+
+        if (shouldRun) {
+          // Check if the task was already executed in the last minute to avoid duplicate execution
+          const taskExecutionKey = `${task.id}_${now.getDate()}_${now.getHours()}_${now.getMinutes()}`;
+          const lastExecutionKey = localStorage.getItem(
+            `lastTaskExecution_${task.id}`,
+          );
+
+          if (lastExecutionKey !== taskExecutionKey) {
+            // Update last execution time
+            localStorage.setItem(
+              `lastTaskExecution_${task.id}`,
+              taskExecutionKey,
+            );
+
+            // Execute the task
+            lastTaskExecution = Date.now();
+            executeScheduledTask(task);
+          } else {
+            // Only log once per minute to avoid spamming logs
+            // But since we check every 10s, this might log multiple times if we don't track logged state
+            // For now, we can skip logging "already executed" to keep logs clean
+          }
+        }
+      });
+    } catch (error) {
+      console.error(
+        `[${new Date().toISOString()}] Error in task scheduler:`,
+        error,
+      );
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `=== 定时任务调度服务发生错误: ${error.message} ===`,
+        type: "error",
+      });
+    }
+  }, 10000); // Check every 10 seconds
 };
-document.addEventListener("visibilitychange", handleVisibilityChange);
 
 // Token刷新等待处理函数
 const handleTokenRefreshWaiting = (data) => {
@@ -4775,13 +4627,6 @@ onMounted(() => {
   loadTaskTemplates();
   // 监听Token刷新等待事件
   $emit.on("token:refresh:waiting", handleTokenRefreshWaiting);
-  // 存在启用的定时任务时尝试启动后台保活（无用户手势时会自动等待首次交互重试）
-  if (
-    batchSettings.enableBackgroundKeepAlive !== false &&
-    scheduledTasks.value.some((task) => task.enabled)
-  ) {
-    startKeepAlive();
-  }
 });
 
 // Cleanup countdown interval on unmount
@@ -4794,9 +4639,9 @@ onBeforeUnmount(() => {
   // 移除Token刷新等待事件监听
   $emit.off("token:refresh:waiting", handleTokenRefreshWaiting);
 
-  // Cleanup task scheduler
+  // Cleanup task scheduler intervals
   if (intervalId.value) {
-    intervalId.value.stop?.();
+    clearInterval(intervalId.value);
     intervalId.value = null;
     addLog({
       time: new Date().toLocaleTimeString(),
@@ -4804,16 +4649,6 @@ onBeforeUnmount(() => {
       type: "info",
     });
   }
-
-  document.removeEventListener("visibilitychange", handleVisibilityChange);
-
-  if (keepAliveStatusTimer) {
-    clearInterval(keepAliveStatusTimer);
-    keepAliveStatusTimer = null;
-  }
-
-  // 调度器已停止，释放后台保活占用的音频资源
-  stopKeepAlive();
 
   if (healthCheckInterval) {
     clearInterval(healthCheckInterval);
@@ -5822,8 +5657,7 @@ const filteredLogs = computed(() => {
   if (filterErrorsOnly.value) {
     return logs.value.filter((log) => log.type === "error");
   }
-  // 用 [..logs.value] 创建新数组引用，确保 watch(filteredLogs) 能检测到 push/splice 的变化
-  return [...logs.value];
+  return logs.value;
 });
 
 const currentRunningTokenName = computed(() => {
@@ -6035,10 +5869,6 @@ const getValidGroupTokenIds = (groupId) => {
 
 // 注: pickArenaTargetId, FISH_TARGET, ARENA_TARGET, getTodayStartSec, isTodayAvailable, calculateMonthProgress 已从 @/utils/batch 导入
 
-// 获取日志容器 DOM —— 不用 Vue template ref（沙箱/HMR 下可能绑定失败），
-// 直接用 class 选择器拿，最稳
-const getLogContainer = () => document.querySelector(".log-card .log-container");
-
 const addLog = (log) => {
   // 添加日志数据到数组
   logs.value.push(log);
@@ -6046,32 +5876,41 @@ const addLog = (log) => {
   // 限制logs数组大小，防止内存占用过大
   const maxLogEntries = batchSettings.maxLogEntries || 1000;
   if (logs.value.length > maxLogEntries) {
-    // 使用 splice 原地删除旧条目，避免 slice 重建数组导致 computed 重新计算
-    logs.value.splice(0, logs.value.length - maxLogEntries);
+    logs.value = logs.value.slice(-maxLogEntries);
   }
 
-  // 滚动由 watch(filteredLogs) 统一处理
+  // 尝试DOM操作，但不依赖nextTick确保日志显示
+  // 在后台运行时，浏览器可能会限制DOM操作
+  try {
+    if (logContainer.value && autoScrollLog.value) {
+      // 直接尝试滚动，不使用nextTick
+      logContainer.value.scrollTop = logContainer.value.scrollHeight;
+    }
+  } catch (error) {
+    // 忽略DOM操作错误，确保日志数据仍然被记录
+    console.warn("Failed to scroll log container:", error);
+  }
+
+  // 同时使用nextTick作为后备，确保在页面回到前台时能正确滚动
+  nextTick(() => {
+    try {
+      if (logContainer.value && autoScrollLog.value) {
+        logContainer.value.scrollTop = logContainer.value.scrollHeight;
+      }
+    } catch (error) {
+      // 忽略错误
+    }
+  });
 };
 
-// 兜底：filteredLogs 只要有任何变化（加日志、删日志、filterErrorsOnly切换），
-// 且 autoScrollLog=true，就滚到底部
-watch(filteredLogs, () => {
-  if (autoScrollLog.value) {
-    nextTick(() => {
-      const container = getLogContainer();
-      if (container) {
-        container.scrollTop = container.scrollHeight;
-      }
-    });
-  }
-}, { flush: "post" });
-
 watch(autoScrollLog, (newValue) => {
-  if (newValue) {
+  if (newValue && logContainer.value) {
     nextTick(() => {
-      const container = getLogContainer();
-      if (container) {
-        container.scrollTop = container.scrollHeight;
+      try {
+        logContainer.value.scrollTop = logContainer.value.scrollHeight;
+      } catch (error) {
+        // 忽略DOM操作错误
+        console.warn("Failed to scroll log container:", error);
       }
     });
   }
@@ -6100,149 +5939,24 @@ const clearLogs = () => {
   message.success("日志已清空");
 };
 
-const waitForConnection = async (
-  tokenId,
-  timeout = batchSettings.connectionTimeout,
-) => {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    const status = tokenStore.getWebSocketStatus(tokenId);
-    if (status === "connected") return true;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return false;
-};
+// 连接槽位、重连与会话初始化统一由 @/utils/batch/connectionManager 提供，
+// 避免本页与批量任务模块各维护一份实现而逐渐产生行为差异。
+const connectionManager = createConnectionManager({
+  tokenStore,
+  batchSettings,
+  addLog,
+  shouldStop: () => shouldStop.value,
+});
 
-// 全局连接队列控制 - 限制并发连接数
-const connectionQueue = { active: 0 };
+const { connectionQueue, releaseConnectionSlot } = connectionManager;
 
-const waitForConnectionSlot = async () => {
-  while (connectionQueue.active >= batchSettings.maxActive) {
-    if (shouldStop.value) break;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  if (shouldStop.value) {
-    const error = new Error("批量任务已停止，取消等待连接槽位");
-    error.interrupted = true;
-    throw error;
-  }
-  connectionQueue.active++;
-};
-
-const releaseConnectionSlot = () => {
-  if (connectionQueue.active > 0) {
-    connectionQueue.active--;
-  }
-};
-
-/**
- * Establish a connection and report whether this caller owns a queue slot.
- * @param {string} tokenId Account identity.
- * @param {number} maxRetries Whether connection retry is allowed.
- * @param {Function|null} onSlotChange Optional ownership notification.
- * @returns {Promise<boolean>} True after connection initialization.
- */
-const ensureConnection = async (
-  tokenId,
-  maxRetries = 2,
-  onSlotChange = null,
-) => {
-  const latestToken = tokens.value.find((t) => t.id === tokenId);
-  if (!latestToken) {
-    throw new Error(`Token not found: ${tokenId}`);
-  }
-
-  const status = tokenStore.getWebSocketStatus(tokenId);
-  let connected = status === "connected";
-
-  if (!connected) {
-    // 等待连接槽位，限制并发连接数
-    await waitForConnectionSlot();
-    onSlotChange?.(true);
-
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-      type: "info",
-    });
-
-    tokenStore.createWebSocketConnection(
-      tokenId,
-      latestToken.token,
-      latestToken.wsUrl,
-    );
-    connected = await waitForConnection(tokenId);
-
-    if (!connected && maxRetries > 0) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `连接超时，尝试重连...`,
-        type: "warning",
-      });
-
-      tokenStore.closeWebSocketConnection(tokenId);
-      await new Promise((r) => setTimeout(r, batchSettings.reconnectDelay));
-
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `正在重连...`,
-        type: "info",
-      });
-
-      const refreshedToken = tokens.value.find((t) => t.id === tokenId);
-      tokenStore.createWebSocketConnection(
-        tokenId,
-        refreshedToken.token,
-        refreshedToken.wsUrl,
-      );
-
-      connected = await waitForConnection(tokenId);
-    }
-
-    if (!connected) {
-      // 连接失败，释放槽位
-      try {
-        tokenStore.closeWebSocketConnection(tokenId);
-      } finally {
-        releaseConnectionSlot();
-        onSlotChange?.(false);
-      }
-      throw new Error("连接失败 (重试后仍超时)");
-    }
-  }
-
-  // 连接成功，槽位保持占用，直到任务完成后手动释放
-
-  // Initialize Game Data (Critical for Battle Version and Session)
-  try {
-    // Fetch Role Info first (Standard flow)
-    await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "role_getroleinfo",
-      {},
-      5000,
-    );
-
-    // Fetch Battle Version
-    const res = await tokenStore.sendMessageWithPromise(
-      tokenId,
-      "fight_startlevel",
-      {},
-      5000,
-    );
-    if (res?.battleData?.version) {
-      tokenStore.setBattleVersion(res.battleData.version);
-    }
-  } catch (e) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `初始化数据失败: ${e.message}`,
-      type: "warning",
-    });
-  }
-
-  return true;
-};
+const ensureConnection = (tokenId, maxRetries = 2, onSlotChange = null) =>
+  connectionManager.ensureConnection(
+    tokenId,
+    tokens.value,
+    maxRetries,
+    onSlotChange,
+  );
 
 const createTaskDeps = () => ({
   selectedTokens,
@@ -6439,10 +6153,16 @@ const startBatch = async () => {
       await ensureConnection(tokenId, 2, (owned) => {
         ownsSlot = owned;
       });
-      const runner = new DailyTaskRunner(tokenStore, {
-        commandDelay: batchSettings.commandDelay,
-        taskDelay: batchSettings.taskDelay,
-      });
+      const runner = new DailyTaskRunner(
+        tokenStore,
+        {
+          commandDelay: batchSettings.commandDelay,
+          taskDelay: batchSettings.taskDelay,
+        },
+        // Long unattended runs keep going from the last validated config subset
+        // when the resource CDN is temporarily unreachable.
+        { configOptions: { allowCachedConfig: true } },
+      );
       const result = await runner.run(tokenId, {
         shouldStop: () => shouldStop.value,
         onLog: (log) =>
@@ -6629,12 +6349,11 @@ const stopBatch = () => {
   border-bottom: none;
 }
 
-.log-card :deep(.n-card-content) {
+.log-card :deep(.n-card__content) {
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 0; /* flex 布局中必须！允许子元素收缩触发 overflow */
 }
 
 .log-header-controls {
@@ -6651,7 +6370,7 @@ const stopBatch = () => {
   border-radius: 4px;
   margin-top: 10px;
   font-family: monospace;
-  min-height: 0; /* flex 布局中必须！否则内容撑开不触发 overflow */
+  min-height: 200px;
 }
 
 .log-item {
@@ -6816,21 +6535,19 @@ const stopBatch = () => {
   }
 
   .log-card {
-    height: auto; /* 移动端高度自适应 */
+    height: auto !important;
   }
 
-  /* 移动端也保持 flex 布局！不能用 !important 破坏，否则 overflow-y:auto 不生效 */
-  .log-card :deep(.n-card-content) {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    min-height: 0;
+  .log-card :deep(.n-card__content) {
+    flex: none !important;
+    overflow: visible !important;
+    display: block !important;
   }
 
   .log-container {
-    height: 40vh; /* 移动端给个视口 40% 的固定高度，让 overflow 能触发 */
-    flex: none;
+    height: 300px;
+    min-height: 300px;
+    flex: none !important;
   }
 
   .log-header-controls {

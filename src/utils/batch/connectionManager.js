@@ -1,11 +1,16 @@
 /**
- * WebSocket连接管理器
+ * WebSocket connection manager for batch task runs.
+ *
+ * Owns the shared connection slot queue, connection establishment with one retry,
+ * and the post-connect session warm-up. Cancellation is cooperative: `shouldStop`
+ * is polled while waiting, so a stopped batch can never block on a full queue.
  */
-
-import { ensureKeepAliveActive } from "../backgroundKeepAlive.js";
 
 // 全局连接队列控制 - 限制并发连接数
 export const connectionQueue = { active: 0 };
+
+const SLOT_POLL_MS = 1000;
+const CONNECTION_POLL_MS = 500;
 
 /**
  * 创建连接管理器
@@ -13,21 +18,44 @@ export const connectionQueue = { active: 0 };
  * @param {object} options.tokenStore - Token存储
  * @param {object} options.batchSettings - 批量设置
  * @param {function} options.addLog - 日志添加函数
+ * @param {function} [options.shouldStop] - 返回 true 时放弃等待连接槽位
  * @returns {object} - 连接管理器对象
  */
-export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
-  /**
-   * 等待连接槽位
-   */
-  const waitForConnectionSlot = async () => {
-    while (connectionQueue.active >= batchSettings.maxActive) {
-      await new Promise((r) => setTimeout(r, 1000));
+export function createConnectionManager({
+  tokenStore,
+  batchSettings,
+  addLog,
+  shouldStop = () => false,
+}) {
+  const log = (message, type = "info") => {
+    addLog?.({ time: new Date().toLocaleTimeString(), message, type });
+  };
+
+  /** 停止批量任务后不再排队，避免无限等待。 */
+  const assertNotStopped = () => {
+    if (shouldStop()) {
+      const error = new Error("批量任务已停止，取消等待连接");
+      error.interrupted = true;
+      throw error;
     }
-    connectionQueue.active++;
   };
 
   /**
-   * 释放连接槽位
+   * 等待连接槽位
+   * @throws {Error} 任务已停止时抛出 interrupted 错误
+   */
+  const waitForConnectionSlot = async () => {
+    while (connectionQueue.active >= batchSettings.maxActive) {
+      assertNotStopped();
+      await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
+    }
+    assertNotStopped();
+    connectionQueue.active++;
+    return connectionQueue.active;
+  };
+
+  /**
+   * 释放连接槽位（重复释放不会把计数压成负数）
    */
   const releaseConnectionSlot = () => {
     if (connectionQueue.active > 0) {
@@ -39,33 +67,39 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
    * 等待连接建立
    * @param {string} tokenId - Token ID
    * @param {number} timeout - 超时时间
+   * @returns {Promise<boolean>} 是否在超时内连上
    */
   const waitForConnection = async (
     tokenId,
     timeout = batchSettings.connectionTimeout,
   ) => {
-    // 页面处于后台时定时器/事件循环可能被节流，放宽超时与轮询间隔留足余量
-    const isHidden =
-      typeof document !== "undefined" && document.hidden === true;
-    const effectiveTimeout = isHidden ? Math.max(timeout, 30000) : timeout;
-    const pollInterval = isHidden ? 1000 : 500;
     const start = Date.now();
-    while (Date.now() - start < effectiveTimeout) {
+    while (Date.now() - start < timeout) {
       const status = tokenStore.getWebSocketStatus(tokenId);
       if (status === "connected") return true;
-      await new Promise((r) => setTimeout(r, pollInterval));
+      await new Promise((r) => setTimeout(r, CONNECTION_POLL_MS));
     }
     return false;
   };
 
   /**
-   * 确保连接建立
+   * 确保连接建立并完成会话初始化。
+   * 成功的连接会持续占用槽位，由调用方在任务结束时释放。
    * @param {string} tokenId - Token ID
-   * @param {object} tokens - Tokens列表
+   * @param {Array|object} tokens - Token 列表或其响应式引用
    * @param {number} maxRetries - 最大重试次数
+   * @param {function} [onSlotChange] - 槽位占用变化通知
+   * @returns {Promise<boolean>} 连接可用时返回 true
+   * @throws {Error} 微信停止、Token 缺失或重试后仍超时
    */
-  const ensureConnection = async (tokenId, tokens, maxRetries = 2) => {
-    const latestToken = tokens.find((t) => t.id === tokenId);
+  const ensureConnection = async (
+    tokenId,
+    tokens,
+    maxRetries = 2,
+    onSlotChange = null,
+  ) => {
+    const tokenList = Array.isArray(tokens) ? tokens : tokens?.value || [];
+    const latestToken = tokenList.find((t) => t.id === tokenId);
     if (!latestToken) {
       throw new Error(`Token not found: ${tokenId}`);
     }
@@ -76,12 +110,11 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
     if (!connected) {
       // 等待连接槽位，限制并发连接数
       await waitForConnectionSlot();
+      onSlotChange?.(true);
 
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-        type: "info",
-      });
+      log(
+        `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+      );
 
       tokenStore.createWebSocketConnection(
         tokenId,
@@ -91,26 +124,14 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
       connected = await waitForConnection(tokenId);
 
       if (!connected && maxRetries > 0) {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `连接超时，尝试重连...`,
-          type: "warning",
-        });
-
-        // 重连前确保后台保活处于激活状态（AudioContext 被挂起时恢复），
-        // 避免后台节流导致“首次超时→重试仍超时”的连锁失败
-        ensureKeepAliveActive();
+        log("连接超时，尝试重连...", "warning");
 
         tokenStore.closeWebSocketConnection(tokenId);
         await new Promise((r) => setTimeout(r, batchSettings.reconnectDelay));
 
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `正在重连...`,
-          type: "info",
-        });
+        log("正在重连...");
 
-        const refreshedToken = tokens.find((t) => t.id === tokenId);
+        const refreshedToken = tokenList.find((t) => t.id === tokenId);
         tokenStore.createWebSocketConnection(
           tokenId,
           refreshedToken.token,
@@ -121,8 +142,13 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
       }
 
       if (!connected) {
-        // 连接失败，释放槽位
-        releaseConnectionSlot();
+        // 连接失败：关闭半开连接并释放槽位，避免句柄与计数残留
+        try {
+          tokenStore.closeWebSocketConnection(tokenId);
+        } finally {
+          releaseConnectionSlot();
+          onSlotChange?.(false);
+        }
         throw new Error("连接失败 (重试后仍超时)");
       }
     }
@@ -150,11 +176,7 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
         tokenStore.setBattleVersion(res.battleData.version);
       }
     } catch (e) {
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `初始化数据失败: ${e.message}`,
-        type: "warning",
-      });
+      log(`初始化数据失败: ${e.message}`, "warning");
     }
 
     return true;
@@ -164,15 +186,14 @@ export function createConnectionManager({ tokenStore, batchSettings, addLog }) {
    * 关闭连接并释放槽位
    * @param {string} tokenId - Token ID
    * @param {string} tokenName - Token名称
+   * @param {string} [label] - 日志尾部说明
    */
-  const closeConnection = (tokenId, tokenName) => {
+  const closeConnection = (tokenId, tokenName, label = "连接已关闭") => {
     tokenStore.closeWebSocketConnection(tokenId);
     releaseConnectionSlot();
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `${tokenName} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-      type: "info",
-    });
+    log(
+      `${tokenName} ${label}  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+    );
   };
 
   return {

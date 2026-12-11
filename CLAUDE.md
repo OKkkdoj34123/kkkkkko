@@ -107,6 +107,23 @@ Reactive dark/light theme management:
 - **Persistent Preferences**: localStorage backed theme selection
 - **Event System**: Custom `theme-change` events for cross-component updates
 
+#### 7. Official Config Transport (`src/utils/officialTaskConfig.js`)
+Resolves and downloads the official data bundle that drives daily tasks:
+- **Version Resolution**: `system_getdatabundlever` hash first, then the CDN-published `data/version.json` index when the hash is not deployed (see `docs/runtime-error-analysis.md`)
+- **Source Failover**: primary `xxz-xyzw-res` host plus `xxz-xyzw-alires` mirror for host-level failures only
+- **Typed Errors**: `NOT_FOUND / HTTP_ERROR / BAD_JSON / TIMEOUT / NETWORK / BAD_VERSION / ALL_SOURCES_FAILED` with status, version and URL in the message
+- **Retry Policy**: one retry for 5xx/timeouts, never for 404 or invalid payloads
+- **Separation**: table validation stays in `dailyTaskState.js`; this module never decides task semantics
+
+#### 8. Task Config Cache (`src/utils/taskConfigCache.js`)
+Persists only the validated task subset (a few KB) instead of the 15 MB bundle:
+- **Shape Guard**: rejects snapshots that could schedule wrong commands
+- **IndexedDB + Memory**: `officialTaskConfig.v1` key in the `xyzw_token_db` KV store, with a memory copy as fallback
+- **Opt-in Degradation**: cached data is used only when the caller sets `allowCachedConfig`, and the run logs the reason
+
+#### 9. Game Runtime Loading (`public/xyzw-runtime/`)
+The Cocos runtime (`cocos2d-js-min.js`, `game-defines.js`, `index.js`, ~4 MB) is a plain global script used only by token/BIN flows. It is served as a static asset with `defer` instead of being imported from `src/`, so it no longer inflates the application entry chunk (2.78 MB → 132 KB).
+
 ### Data Flow Architecture
 
 ```

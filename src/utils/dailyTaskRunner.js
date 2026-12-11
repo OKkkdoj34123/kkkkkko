@@ -53,6 +53,7 @@ const getTodayBossId = (dailyTime) => {
 export class DailyTaskRunner {
   constructor(tokenStore, delaySettings = null, options = {}) {
     this.loadConfig = options.loadConfig || loadDailyTaskConfig;
+    this.configOptions = options.configOptions || {};
     this.sleep =
       options.sleep ||
       ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -312,7 +313,14 @@ export class DailyTaskRunner {
           ),
       },
       tokenId,
+      undefined,
+      this.configOptions,
     );
+    if (this.taskConfig?.degraded)
+      this.log(
+        `官方任务配置不可用，已改用本地缓存版本 ${this.taskConfig.configVersion}：${this.taskConfig.degradedReason}`,
+        "warning",
+      );
     const roleData = await this.refreshServerRole(tokenId);
     this.taskDay = roleData.dailyTask.dailyTime;
 

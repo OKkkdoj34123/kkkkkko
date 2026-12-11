@@ -74,14 +74,17 @@ export default defineConfig(async () => {
     dts: "src/auto-imports.d.ts",
   });
 
-  const { ArcoResolver, NaiveUiResolver } = componentsResolversModule ?? {};
+  const { ArcoResolver } = componentsResolversModule ?? {};
   const componentsPlugin = componentsModule?.default?.({
     dirs: ["src/components"],
     globsExclude: ["**/Private/**"],
-    resolvers: [
-      ...(ArcoResolver ? [ArcoResolver({ importStyle: false })] : []),
-      ...(NaiveUiResolver ? [NaiveUiResolver()] : []),
-    ],
+    resolvers: ArcoResolver
+      ? [
+          ArcoResolver({
+            importStyle: false,
+          }),
+        ]
+      : [],
   });
 
   const unoCssPlugin = unoCssModule?.default?.();
@@ -200,6 +203,45 @@ export default defineConfig(async () => {
         scss: {
           api: "modern",
           additionalData: '@use "@/assets/styles/variables.scss" as vars;',
+        },
+      },
+    },
+    build: {
+      // UI 组件库与导出库体积较大且更新频率低，单独分包以便长期缓存。
+      // naive-ui 目前是整包注册（app.use(naive)），单独一条 1.34 MB 的分块属于已知项。
+      chunkSizeWarningLimit: 1400,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes("node_modules")) return;
+            if (id.includes("/moment/")) return "vendor-moment";
+            if (id.includes("crypto-js") || id.includes("lz4js"))
+              return "vendor-codec";
+            // naive-ui 与其渲染依赖必须同组，否则会产生循环 chunk 警告。
+            const naiveGroup = [
+              "naive-ui",
+              "vueuc",
+              "seemly",
+              "date-fns",
+              "css-render",
+              "caleidoscope",
+              "evtd",
+              "vooks",
+            ];
+            if (naiveGroup.some((name) => id.includes(`/${name}/`)))
+              return "vendor-naive";
+            if (id.includes("@arco-design") || id.includes("@vicons"))
+              return "vendor-arco";
+            if (
+              id.includes("/vue/") ||
+              id.includes("vue-router") ||
+              id.includes("vue-i18n") ||
+              id.includes("/pinia/") ||
+              id.includes("@vueuse")
+            )
+              return "vendor-vue";
+            // 其余依赖跟随首个引用者，避免与其互相引用形成循环 chunk。
+          },
         },
       },
     },

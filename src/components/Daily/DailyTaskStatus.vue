@@ -402,6 +402,7 @@ const log = (message, type = "info") => {
 let configRequest = null;
 let configTokenId = null;
 let statusSyncVersion = 0;
+let degradedConfigToken = null;
 
 // Configuration is versioned public data; completion always comes from a live response.
 const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
@@ -421,6 +422,14 @@ const syncCompleteFromServer = async (resp, { silent = false } = {}) => {
     )
       return;
     if (!isConnected.value) throw new Error("WebSocket 已断开，任务状态未知");
+    if (config.degraded && degradedConfigToken !== tokenId) {
+      degradedConfigToken = tokenId;
+      log(config.degradedReason, "warning");
+      log(
+        `官方任务配置暂不可用，已用本地缓存版本 ${config.configVersion} 判断任务完成状态`,
+        "warning",
+      );
+    }
     const states = getDailyTaskStates(resp?.role, config);
     const labels = {
       pending: "未完成",

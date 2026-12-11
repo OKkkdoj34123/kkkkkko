@@ -16,6 +16,7 @@ export default antfu(
       "**/Private/**",
       "**/*.d.ts",
       "src/xyzw/**",
+      "public/xyzw-runtime/**",
       "src/utils/apexStageMap.js",
       "src/utils/readable-xyzw-ws.js",
       "public/game/{assets,src}/**",
@@ -50,13 +51,10 @@ export default antfu(
       "vue/component-definition-name-casing": ["error", "PascalCase"],
     },
   },
-  // The storage bridge and input sync are maintained here, unlike the bundled game client.
+  // The storage bridge is maintained here, unlike the bundled game client.
   {
     name: "project/game-storage-bridge",
-    files: [
-      "public/game/multi-game-storage-bridge.js",
-      "public/game/multi-game-input-sync.js",
-    ],
+    files: ["public/game/multi-game-storage-bridge.js"],
   },
   {
     name: "project/node-tests",

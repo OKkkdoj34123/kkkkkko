@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>XYZW 游戏管理系统</title>
-    <link rel="icon" type="image/png" href="/xiaoyugan.png" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <style>
       * {
         margin: 0;
@@ -48,8 +48,10 @@
       <div class="loading">正在加载应用...</div>
     </div>
     <script type="module" src="/src/main.js"></script>
-    <script type="module" src="/src/xyzw/cocos2d-js-min.js"></script>
-    <script type="module" src="/src/xyzw/game-defines.js"></script>
-    <script type="module" src="/src/xyzw/index.js"></script>
+    <!-- 游戏运行时是约 4 MB 的三方全局脚本，仅 Token/BIN 相关流程需要。
+         放在 public 下按静态资源加载，避免被打进应用入口包。 -->
+    <script defer src="/xyzw-runtime/cocos2d-js-min.js"></script>
+    <script defer src="/xyzw-runtime/game-defines.js"></script>
+    <script defer src="/xyzw-runtime/index.js"></script>
   </body>
 </html>
