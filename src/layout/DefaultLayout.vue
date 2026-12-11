@@ -82,16 +82,6 @@
             <span>备份恢复</span>
           </router-link>
           <router-link
-            to="/admin/cloud-tasks"
-            class="nav-item"
-            active-class="active"
-          >
-            <n-icon>
-              <Cloud />
-            </n-icon>
-            <span>云端定时任务</span>
-          </router-link>
-          <router-link
             to="/admin/legion-war"
             class="nav-item"
             active-class="active"
@@ -247,7 +237,6 @@ import {
   ArrowUpCircle,
   ChatbubbleEllipsesSharp,
   ChevronDown,
-  Cloud,
   Cube,
   Home,
   Layers,

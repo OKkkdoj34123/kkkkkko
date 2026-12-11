@@ -1,12 +1,10 @@
 # 多阶段构建：Node 构建静态资源 -> nginx 托管
-# 修复原 docker/dockerfile 的 `FROM nginx:xyzw`（该镜像不存在）
 
 FROM node:22-alpine AS build
 WORKDIR /app
 
 # 仅复制依赖清单，利用层缓存
 COPY package.json pnpm-lock.yaml ./
-COPY render-backend/package.json ./render-backend/package.json
 
 RUN corepack enable \
  && corepack prepare pnpm@10.19.0 --activate \

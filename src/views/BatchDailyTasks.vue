@@ -58,21 +58,6 @@
                 >
                   <n-button size="small">导入配置</n-button>
                 </n-upload>
-                <n-button
-                  size="small"
-                  type="success"
-                  :loading="syncingCloud"
-                  @click="handleSyncCloud"
-                >
-                  ☁️ 同步到云端
-                </n-button>
-                <n-button
-                  size="small"
-                  type="info"
-                  @click="handleRunCloudTask"
-                >
-                  ▶ 云端立即执行
-                </n-button>
               </div>
               <div
                 class="setting-item"
@@ -3206,64 +3191,11 @@ import {
 } from "@/utils/schedulerWorker.js";
 import { findMissedRunTime } from "@/utils/taskCatchUp.js";
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
-import { syncTokensToCloud, fetchCloudTasks, fetchCloudLogs, runCloudTask, RAILWAY_API_BASE, API_KEY } from "@/utils/syncToCloud.js";
 
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
 const message = useMessage();
 const weirdTowerMaxClimb = ref(DEFAULT_WEIRD_TOWER_MAX_CLIMB);
-
-// 云端同步状态
-const syncingCloud = ref(false);
-const cloudTaskCount = ref(0);
-const cloudLogCount = ref(0);
-const cloudLastRun = ref(null);
-
-// ========== 云端同步功能 ==========
-// 把前端所有 token 同步到 Railway 云端
-const handleSyncCloud = async () => {
-  const localTokens = tokenStore.gameTokens.value || [];
-  if (localTokens.length === 0) {
-    message.warning("还没有配置任何 token");
-    return;
-  }
-  syncingCloud.value = true;
-  try {
-    // tokenStore.gameTokens 是数组，转成 syncToCloud 需要的格式
-    const gameTokensObj = {};
-    for (const t of localTokens) {
-      const roleId = String(t.roleId ?? t.roleid ?? t.id ?? "");
-      if (roleId) gameTokensObj[roleId] = { ...t, roleId };
-    }
-    const result = await syncTokensToCloud(gameTokensObj);
-    // 顺便拉一下云端任务和日志数量
-    try {
-      cloudTaskCount.value = (await fetchCloudTasks()).length;
-      cloudLogCount.value = (await fetchCloudLogs(1)).length;
-    } catch {}
-    message.success(`✅ 已同步 ${result.synced} 个 token 到云端`);
-  } catch (e) {
-    message.error(`同步失败: ${e.message}`);
-  } finally {
-    syncingCloud.value = false;
-  }
-};
-
-// 手动触发云端某个任务
-const handleRunCloudTask = async () => {
-  try {
-    const tasks = await fetchCloudTasks();
-    const enabledTask = tasks.find((t) => t.enabled);
-    if (!enabledTask) {
-      message.warning("云端还没有启用的定时任务，先去 云端定时任务 页面创建吧");
-      return;
-    }
-    await runCloudTask(enabledTask.id);
-    message.success(`已触发: ${enabledTask.name}，稍后自动执行`);
-  } catch (e) {
-    message.error(`触发失败: ${e.message}`);
-  }
-};
 
 // 排序配置（从localStorage读取，与TokenImport共享）
 const savedSortConfig = localStorage.getItem("tokenSortConfig");

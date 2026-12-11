@@ -33,8 +33,11 @@
 | 单角色控制台 | 日常任务、爬塔、竞技场、黑市、宝库等功能的可视化操作 | 有效 Token |
 | 批量多开 | 多账号并发执行，基于 `p-queue` 限流 | 多个有效 Token |
 | 军团 / 活动 | 军团战、赛程、排行榜、竞猜等数据视图 | 有效 Token |
-| 云端定时任务 | 服务端按 cron 执行任务并回传日志 | 自建后端 + Supabase |
+| 本地定时任务 | 浏览器内按 cron 调度批量任务，仅页面存活时执行 | 有效 Token |
 | 主题 / 国际化 | 深浅色切换、中英文 | 无 |
+
+> 所有数据（Token、任务配置、缓存）只保存在本机浏览器（IndexedDB / localStorage），
+> 不上传、不跨设备同步、不依赖任何服务端账号。
 
 ## 架构
 
@@ -46,15 +49,13 @@
   └── /api/*              代理转发（Vite dev proxy / Cloudflare Worker / nginx）
                             ↓
                       游戏服务端（第三方）
-
-可选：render-backend（Express）── Supabase ── 定时任务 + 日志
 ```
 
 ## 目录结构
 
 ```
 src/
-├── api/             与可选后端通信
+├── api/             遗留接口定义（当前未被调用）
 ├── components/      业务组件（cards / Club / Apex / Tower / Team …）
 ├── composables/     组合式函数（主题等）
 ├── hooks/           IndexedDB 等底层封装
@@ -66,7 +67,6 @@ src/
 ├── views/           页面
 └── xyzw/            游戏引擎产物（第三方，见下文）
 
-render-backend/      可选后端：Express + Supabase + node-cron
 edge-functions/      边缘函数代理（与 worker.js 功能重叠）
 worker.js            Cloudflare Pages 代理，构建时复制为 dist/_worker.js
 docker/              nginx 配置与镜像脚本
@@ -104,32 +104,17 @@ pnpm format         # Prettier 格式化
 pnpm test           # node --test 单元测试
 ```
 
-> `pnpm install` 会通过 `postinstall` 为 `render-backend` 安装依赖。
+> 无 `postinstall`，也不需要安装任何后端依赖。
 
 ## 环境变量
 
-前端（`.env.local`，仅 `VITE_` 前缀会注入前端代码）：
+**无需任何环境变量。** 项目不连接任何自有服务端，配置全部内置。
 
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `VITE_RAILWAY_API_BASE` | 否 | 可选后端地址，例如 `http://localhost:3001` |
-
-后端（`render-backend/.env`，样例见 `render-backend/.env.example`）：
-
-| 变量 | 必填 | 说明 |
-| --- | --- | --- |
-| `SUPABASE_URL` | 是 | Supabase 项目地址 |
-| `SUPABASE_KEY` | 是 | Supabase 密钥（需读写权限） |
-| `API_KEY` | 是 | `/api/*` 共享密钥，支持 `x-api-key` 或 `Authorization: Bearer` |
-| `PORT` | 否 | 默认 3000，与前端 dev 端口冲突，建议改为 3001 |
+Token、任务配置、缓存只写入浏览器的 IndexedDB 与 localStorage，清理浏览器数据即彻底删除。
 
 ## 部署
 
-### 1. Python Token 服务（可选）
-
-`server/` 目录预留了 Flask 服务的依赖清单（`requirements.txt`），用于管理 bin 文件并生成 Token 访问链接。该服务需自行实现入口文件后使用。
-
-### 2. Cloudflare Pages（推荐，含代理）
+### 1. Cloudflare Pages（推荐，含代理）
 
 1. 在 Cloudflare Dashboard 连接本仓库；
 2. 构建命令 `pnpm build`，输出目录 `dist`；
@@ -138,26 +123,15 @@ pnpm test           # node --test 单元测试
 
 > `pnpm preview` 只托管静态文件，**不会执行** `worker.js` 中的代理逻辑，这是"本地正常、线上 404"的常见原因。
 
-### 3. Docker（本地部署）
+### 2. Docker（本地部署）
 
 ```bash
-docker compose up -d --build                      # 仅前端，http://localhost:8080
-docker compose --profile backend up -d --build     # 前端 + 后端（先填 render-backend/.env）
+docker compose up -d --build     # http://localhost:8080
 ```
 
 镜像为多阶段构建（Node 构建 → nginx 托管）；`docker/nginx.conf` 已包含 `/api` 反代与 SPA 回退。
 
-### 4. 带后端（Supabase）
-
-```bash
-cd render-backend
-cp .env.example .env    # 填写三项必填配置
-npm install && npm start
-```
-
-后端依赖 Supabase 中的 `tokens`、`tasks`、`logs` 等表；空库启动不会报错，但接口会返回错误。
-
-### 5. GitHub Pages（纯静态）
+### 3. GitHub Pages（纯静态）
 
 仓库已内置 `.github/workflows/pages.yml`，推送到 `main` 后自动构建并发布到
 `https://OKkkdoj34123.github.io/kkkkkko/`。
@@ -205,16 +179,17 @@ npm install && npm start
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | `/api/weixin/*` 返回 404 | 部署环境没有代理 | 使用 Cloudflare Pages 或 nginx 反代；`pnpm preview` 不含代理 |
-| 所有 `/api/*` 返回 401 | 后端 `API_KEY` 未配置或不匹配 | 检查 `render-backend/.env` 与请求头 |
-| 启动端口被占用 | 前端与后端默认都用 3000 | 后端设置 `PORT=3001` |
+| 启动端口被占用 | 3000 被其他程序占用 | 关闭占用进程，或 `pnpm dev --port 3001` |
 | 连接后立即断开 | Token 过期或协议已变更 | 重新导入 Token，核对协议版本 |
-| 后台标签页任务停摆 | 浏览器对后台定时器有节流 | 长任务交给后端调度 |
+| 后台标签页任务停摆 | 浏览器对后台定时器有节流 | 保持页面在前台，或分批手动执行 |
+| 换设备后数据为空 | 数据只存在本机浏览器 | 用「导出配置」备份，在新设备「导入配置」 |
 | 主题样式错乱 | naive-ui 与 Arco 样式同时生效 | 检查 `main.js` 中的样式引入 |
 
 ## 安全提示
 
 - Token 以明文保存在浏览器 IndexedDB 中，**不要在公共电脑上使用**，也不要分享带 Token 的链接（路由支持 `?token=` 传参）。
-- 后端所有 `/api/*` 接口需要 `API_KEY`；`/health` 为公开健康检查。
+- 项目不向任何服务器上传数据，也不存在云端账号；泄露风险仅来自本机浏览器的数据与剪贴板。
+- 清理浏览器站点数据即彻底删除全部 Token 与配置，建议先使用「导出配置」备份。
 - 发现安全问题请通过 Issue 反馈，不要在公开 Issue 中贴出 Token。
 
 ## 许可

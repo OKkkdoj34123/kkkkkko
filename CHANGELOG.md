@@ -1,5 +1,32 @@
 # 更新日志
 
+## [2.3.0] - 2026-12-11
+
+### 变更：全面回归纯本地
+
+本项目不再需要、也不再提供任何跨设备同步能力，数据仅存在于本机浏览器。
+
+### 移除
+
+- **云端同步模块**：删除 `src/utils/syncToCloud.js`，其中包含云端 token 上传、云端任务拉取、云端日志读取。
+- **云端任务页面**：删除 `src/views/CloudTasks.vue` 及其路由与侧边栏入口。
+- **界面入口**：移除「同步到云端」「云端立即执行」按钮（`TokenManager.vue`、`BatchDailyTasks.vue`）。
+- **后端服务**：删除整个 `render-backend/`（Express + Supabase + node-cron）与 `deploy.cmd`。
+- **后端保活**：删除 `.github/workflows/keep-awake.yml`。
+- **后端依赖的测试**：删除 `test/apiKeyAuth.test.js`、`test/backendGameClient.test.js`；`test/bonProtocol.test.js` 改为只校验前端实现。
+- **环境变量**：删除 `.env.example`（项目不再读取任何环境变量）。
+- **容器编排**：`docker-compose.yml` 移除 backend 服务，`docker/dockerfile` 移除后端依赖复制，`docker/nginx.conf` 移除后端反代段。
+- **脚本**：`package.json` 移除 `postinstall`、`start`，lint/format 不再包含 `render-backend`。
+
+### 安全
+
+- 随后端一并移除的是此前硬编码在前端的共享 API Key 与其指向的后端地址；该类凭据不再随构建产物分发。
+
+### 说明
+
+- 本地定时任务（浏览器内 cron 调度）保持不变，页面关闭后不再执行，此为设计边界。
+- 如需在新设备使用，走「导出配置 / 导入配置」的手动迁移。
+
 ## [2.2.0] - 2026-12-10
 
 ### 安全

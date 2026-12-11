@@ -132,15 +132,6 @@ const my_routes = [
         },
       },
       {
-        path: "cloud-tasks",
-        name: "CloudTasks",
-        component: () => import("@/views/CloudTasks.vue"),
-        meta: {
-          title: "云端定时任务",
-          requiresToken: true,
-        },
-      },
-      {
         path: "PushingLevels",
         name: "PushingLevels",
         component: () => import("@/views/PushingLevels.vue"),

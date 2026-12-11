@@ -26,14 +26,6 @@
             <span class="btn-text">导入</span>
           </n-button>
         </n-upload>
-        <n-button size="small" type="success" :loading="syncing" @click="handleSyncToCloud">
-          <template #icon>
-            <NIcon>
-              <SyncCircle />
-            </NIcon>
-          </template>
-          <span class="btn-text">同步到云端</span>
-        </n-button>
       </div>
     </template>
     <template #default>
@@ -158,34 +150,14 @@ import {
   TrashBin,
 } from "@vicons/ionicons5";
 import { NIcon, useDialog, useMessage } from "naive-ui";
-import { h, ref } from "vue";
+import { h } from "vue";
 import { useGameRolesStore } from "@/stores/gameRoles";
 import { useLocalTokenStore } from "@/stores/localTokenManager";
-import { syncTokensToCloud } from "@/utils/syncToCloud.js";
 
 const message = useMessage();
 const dialog = useDialog();
 const localTokenStore = useLocalTokenStore();
 const gameRolesStore = useGameRolesStore();
-const syncing = ref(false);
-
-// 同步到云端
-const handleSyncToCloud = async () => {
-  const count = Object.keys(localTokenStore.gameTokens).length;
-  if (count === 0) {
-    message.warning("本地没有 token，无需同步");
-    return;
-  }
-  try {
-    syncing.value = true;
-    const result = await syncTokensToCloud(localTokenStore.gameTokens);
-    message.success(`已同步 ${result.synced} 个 token 到云端 ✅`);
-  } catch (e) {
-    message.error(`同步失败: ${e.message}`);
-  } finally {
-    syncing.value = false;
-  }
-};
 
 // 方法
 const maskToken = (token) => {

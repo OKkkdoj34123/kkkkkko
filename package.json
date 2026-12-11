@@ -5,17 +5,15 @@
   "description": "XYZW游戏Token管理器 - 支持Base64导入和WebSocket连接管理",
   "main": "src/main.js",
   "scripts": {
-    "postinstall": "cd render-backend && npm install",
-    "start": "cd render-backend && node server.js",
     "testr": "node ./test/roleToken.js",
     "testd": "node ./test/token.js",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "eslint src render-backend test public/game/multi-game-{storage-bridge,input-sync}.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0",
-    "format": "prettier --write \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"render-backend/**/*.{js,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,multi-game-input-sync.js,diagnose_require.js}\"",
-    "lint:fix": "eslint src render-backend test public/game/multi-game-{storage-bridge,input-sync}.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0 --fix",
-    "format:check": "prettier --check \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"render-backend/**/*.{js,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,multi-game-input-sync.js,diagnose_require.js}\"",
+    "lint": "eslint src test public/game/multi-game-{storage-bridge,input-sync}.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0",
+    "format": "prettier --write \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,multi-game-input-sync.js,diagnose_require.js}\"",
+    "lint:fix": "eslint src test public/game/multi-game-{storage-bridge,input-sync}.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0 --fix",
+    "format:check": "prettier --check \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,multi-game-input-sync.js,diagnose_require.js}\"",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
