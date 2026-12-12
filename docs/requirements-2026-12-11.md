@@ -117,3 +117,31 @@ npx vite build                 # 成功
 
 `node --test test/*.test.js` → **194 项通过**（新增 crossTabLead 4 项、协调器账号级窗口/等待态 3 项、分批滚动判定改写 3 项）；
 `eslint src test --max-warnings 0`、`prettier --check`、默认与 `--base=/kkkkkko/` 两种 `vite build` 均通过。
+
+## 第三轮：分时复用两处缺口补齐
+
+### 缺口 1：非「日常任务」类型的定时任务不暂停推关
+
+- **原因**：`markTaskStart` 只写在 `runBatchSession`（日常任务的分批执行）里。开箱、钓鱼、爬塔、竞技场等任务走的是
+  `getScheduledTask(taskName)` 分支，从不通知协调器"我开始占用这些账号了"，于是推关继续在同一账号上跑，两条链路共用一条 WebSocket。
+- **修改位置**：`src/views/BatchDailyTasks.vue` 的 `executeScheduledTask()` 非日常分支，调用前补
+  `runtimeCoordinator.markTaskStart(task.name, scheduledTokenIds)`；
+  `src/utils/runtimeCoordinator.js` 的 `markTaskStart(name, tokenIds)` 记录账号范围，
+  `canPush(tokenId)` 在执行期也按范围判定（空范围=全员任务）。
+- **效果**：任何类型的定时任务执行期间，只有被点名的账号暂停推关，其余账号不受影响。
+
+### 缺口 2：推关状态只在内存，刷新后不会自动续推
+
+- **原因**：`runningStates` 是组件内存对象；任务期间刷新页面，会话丢失，任务结束后没有任何"待恢复"信息。
+- **修改位置**：
+  - 新增 `src/utils/pushSessionStore.js`：会话快照（账号列表 + 参数）与参数单独落盘，TTL 30 分钟；
+  - `PushingLevels.vue`：开始/结束推关时 `persistPushSession()`，清空选择时 `clearPushSession()`；
+    挂载时读回参数并用 `loadPushSession()` 恢复未结束会话（逐个延迟 2s 启动，记一条"自动恢复"日志）。
+- **附带修复**：`startOne` 在建连之前先 `waitForPushWindow()`。否则自动恢复（或手动点在任务执行中）会
+  新建 WebSocket，把定时任务正在用的 socket 替换掉，导致任务侧在途请求失败。
+- **效果**：刷新后（30 分钟内）自动续推；若此时任务在跑，会先等任务结束再建连，不会互相踩连接。
+
+### 验证
+
+新增 7 项单测（协调器执行期范围 2、会话快照 5），全量 **201 项通过**；
+ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。

@@ -311,6 +311,13 @@ import {
 import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
 import { createPushCircuit } from "@/utils/pushCircuit";
+import {
+  clearPushSession,
+  loadPushSession,
+  loadPushSettings,
+  savePushSession,
+  savePushSettings,
+} from "@/utils/pushSessionStore";
 import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
 import { BOSS_NAMES } from "./boss_names.js";
 
@@ -601,6 +608,7 @@ function groupChipStyle(group) {
 }
 
 function clearSelection() {
+  clearPushSession();
   Object.keys(runningStates).forEach((tokenId) => {
     stopOne(tokenId);
   });
@@ -681,6 +689,33 @@ function addLog(tokenId, tokenName, msg, type = "info") {
 
 function clearLogs() {
   logs.value = [];
+}
+
+/** 当前推关参数（随会话一起持久化）。 */
+function currentPushSettings() {
+  return {
+    autoContinue: autoContinue.value,
+    maxConcurrent: maxConcurrent.value,
+    reconnectAttempts: reconnectAttempts.value,
+    maxConsecutiveLoss: maxConsecutiveLoss.value,
+  };
+}
+
+/** 正在推关的账号列表（用于会话快照）。 */
+function runningTokenEntries() {
+  return Object.values(runningStates)
+    .filter((state) => state?.running)
+    .map((state) => ({ id: state.tokenId, name: state.tokenName }));
+}
+
+/** 持久化当前推关会话，刷新后可自动恢复。 */
+function persistPushSession() {
+  const entries = runningTokenEntries();
+  if (!entries.length) {
+    clearPushSession();
+    return;
+  }
+  savePushSession({ tokens: entries, settings: currentPushSettings() });
 }
 
 function sanitizeError(error) {
@@ -1402,6 +1437,7 @@ async function startOne(tokenId) {
 
   initState(tokenId, tokenName);
   const state = runningStates[tokenId];
+  persistPushSession();
   addLog(tokenId, tokenName, "开始推图", "success");
 
   // 与批量页共用连接槽位，避免「推关 + 定时任务」把连接数顶爆。
@@ -1433,6 +1469,10 @@ async function startOne(tokenId) {
   runtimeCoordinator.markPushStart();
 
   try {
+    // 定时任务正在使用该账号时先等它结束：否则新建连接会把任务正在用的
+    // socket 替换掉（daily 侧的在途请求会失败）。
+    if (!(await waitForPushWindow(state, tokenId, tokenName))) return;
+
     if (
       !(await ensureConnected(tokenId, {
         maxAttempts: reconnectAttempts.value,
@@ -1528,6 +1568,7 @@ async function startOne(tokenId) {
     }
 
     runtimeCoordinator.markPushEnd();
+    persistPushSession();
     const stillRunning = Object.values(runningStates).some(
       (item) => item?.running && item.tokenId !== tokenId,
     );
@@ -1652,7 +1693,64 @@ onMounted(() => {
   tickTimer = setInterval(() => {
     tickNow.value = Date.now();
   }, 1000);
+
+  // 恢复上次的推关参数（与是否有未结束会话无关）
+  const savedSettings = loadPushSettings();
+  if (typeof savedSettings.autoContinue === "boolean")
+    autoContinue.value = savedSettings.autoContinue;
+  if (Number.isFinite(savedSettings.maxConcurrent))
+    maxConcurrent.value = Math.min(
+      10,
+      Math.max(1, savedSettings.maxConcurrent),
+    );
+  if (Number.isFinite(savedSettings.reconnectAttempts))
+    reconnectAttempts.value = Math.min(
+      10,
+      Math.max(1, savedSettings.reconnectAttempts),
+    );
+  if (Number.isFinite(savedSettings.maxConsecutiveLoss))
+    maxConsecutiveLoss.value = Math.min(
+      200,
+      Math.max(1, savedSettings.maxConsecutiveLoss),
+    );
+
+  // 恢复未结束的推关会话（任务期间刷新/关页后续推）
+  const session = loadPushSession();
+  if (!session) return;
+  const resumable = session.tokens
+    .map((item) => item.id)
+    .filter((tokenId) => Boolean(getToken(tokenId)));
+  if (!resumable.length) {
+    clearPushSession();
+    return;
+  }
+  pushGlobalLog({
+    category: LOG_CATEGORY.PUSH,
+    level: "warning",
+    message: `检测到上次未结束的推关（${resumable.length} 个账号），自动恢复`,
+  });
+  resumable.forEach((tokenId, index) => {
+    setTimeout(() => {
+      if (runningStates[tokenId]?.running) return;
+      addLog(
+        tokenId,
+        getTokenName(tokenId),
+        "检测到上次未结束的推关会话，自动恢复（如定时任务正在执行会等待其结束）",
+        "warning",
+      );
+      void startOne(tokenId);
+    }, index * 2000);
+  });
 });
+
+// 参数变化时落盘，刷新后不用重新调
+watch(
+  [autoContinue, maxConcurrent, reconnectAttempts, maxConsecutiveLoss],
+  () => {
+    savePushSettings(currentPushSettings());
+    persistPushSession();
+  },
+);
 
 onBeforeUnmount(() => {
   if (tickTimer) {

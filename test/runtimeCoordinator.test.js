@@ -118,3 +118,23 @@ test("waiting for a slot does not block pushing until the task really starts", (
   assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
   assert.equal(coordinator.snapshot(NOW).taskWaiting, null);
 });
+
+test("a running task only blocks the accounts it names", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markTaskStart("单号任务", ["acc-1"]);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+  assert.equal(coordinator.canPush("acc-2", NOW).allowed, true);
+  // 不传账号（UI 汇总展示）时按阻塞处理
+  assert.equal(coordinator.canPush(NOW).allowed, false);
+  assert.deepEqual(coordinator.snapshot(NOW).taskRunning.tokenIds, ["acc-1"]);
+
+  coordinator.markTaskEnd();
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
+});
+
+test("a running global task still blocks every account", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markTaskStart("全员任务", []);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+  assert.equal(coordinator.snapshot(NOW).taskRunning.tokenIds, null);
+});

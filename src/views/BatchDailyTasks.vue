@@ -5032,6 +5032,8 @@ const executeScheduledTask = async (task) => {
         // 定时触发的日常任务按「分批执行」设置推进，避免一次性拉起全部账号。
         await startBatchInGroups("scheduled", scheduledTokenIds);
       } else if (typeof taskFunction === "function") {
+        // 非「日常任务」类型同样占用这些账号，执行期间推关必须让路。
+        runtimeCoordinator.markTaskStart(task.name, scheduledTokenIds);
         selectedTokens.value = [...scheduledTokenIds];
         // For batch operations, pass isScheduledTask = true
         // 具体的batch任务函数内部会使用ensureConnection管理并行连接
@@ -6396,7 +6398,11 @@ const runBatchSession = async ({
 
   isRunning.value = true;
   shouldStop.value = false;
-  if (source === "scheduled") runtimeCoordinator.markTaskStart(label);
+  if (source === "scheduled")
+    runtimeCoordinator.markTaskStart(
+      label,
+      groups ? groups.flatMap((group) => group.items) : ids,
+    );
 
   let completedCount = 0;
 

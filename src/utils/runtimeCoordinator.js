@@ -40,7 +40,7 @@ export function createRuntimeCoordinator(options = {}) {
    * @type {Array<{at: number, tokenIds: string[]|null, name: string}>}
    */
   let scheduledScopes = [];
-  let taskRunning = null; // { name, startedAt }
+  let taskRunning = null; // { name, startedAt, tokenIds }
   let taskWaiting = null; // { name, since } —— 排队/等待中，不阻塞推关
   let pushSessions = 0; // 正在推关的账号数量
   let lastSnapshotKey = "";
@@ -175,10 +175,18 @@ export function createRuntimeCoordinator(options = {}) {
       emitIfChanged();
     },
 
-    /** 定时任务真正开始执行（此后才阻塞推关）。 */
-    markTaskStart(name) {
+    /**
+     * 定时任务真正开始执行（此后才阻塞推关）。
+     * @param {string} name 任务名。
+     * @param {string[]|null} [tokenIds] 该任务涉及的账号；空表示全账号任务。
+     */
+    markTaskStart(name, tokenIds) {
       taskWaiting = null;
-      taskRunning = { name: name || "定时任务", startedAt: nowFn() };
+      taskRunning = {
+        name: name || "定时任务",
+        startedAt: nowFn(),
+        tokenIds: normalizeTokenIds(tokenIds),
+      };
       emitIfChanged();
     },
 
@@ -212,13 +220,19 @@ export function createRuntimeCoordinator(options = {}) {
         now = tokenId;
         tokenId = undefined;
       }
-      if (taskRunning)
-        return {
-          allowed: false,
-          reason: `定时任务「${taskRunning.name}」正在执行`,
-          window: RUNTIME_WINDOW.TASK,
-          remainingMs: 0,
-        };
+      if (taskRunning) {
+        // 执行期同样按账号范围判定：任务只管 A 时，B 可以继续推。
+        const scoped = taskRunning.tokenIds;
+        const blocked =
+          !scoped || (tokenId ? scoped.includes(String(tokenId)) : true);
+        if (blocked)
+          return {
+            allowed: false,
+            reason: `定时任务「${taskRunning.name}」正在执行`,
+            window: RUNTIME_WINDOW.TASK,
+            remainingMs: 0,
+          };
+      }
       const windowState = evaluateWindow(now, tokenId);
       if (windowState.blocked)
         return {
