@@ -298,6 +298,7 @@ import {
   watch,
 } from "vue";
 import { pushGlobalLog } from "@/stores/logCenter";
+import { reportPushState, takeRuntimeCommands } from "@/stores/runtimeState";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   acquireConnectionSlot,
@@ -706,6 +707,44 @@ function runningTokenEntries() {
   return Object.values(runningStates)
     .filter((state) => state?.running)
     .map((state) => ({ id: state.tokenId, name: state.tokenName }));
+}
+
+/** 把运行态发布给状态条 / 作战台（每秒一次，数据量很小）。 */
+function publishPushRuntime() {
+  const states = Object.values(runningStates).filter((state) => state?.running);
+  const paused = states.filter((state) => state.paused);
+  reportPushState({
+    runningCount: states.length,
+    pausedCount: paused.length,
+    pauseReason: paused.length
+      ? runtimeCoordinator.canPush(paused[0].tokenId).reason || "已暂停推关"
+      : "",
+    leader: pushLeaderLock.isLeader(),
+    tokens: states.map((state) => ({
+      id: state.tokenId,
+      name: state.tokenName,
+      level: state.level,
+      wins: state.wins,
+      losses: state.losses,
+      retries: state.retries,
+      countdown: state.countdown,
+      paused: Boolean(state.paused),
+    })),
+  });
+}
+
+/** 处理作战台下发的推关指令。 */
+function handlePushCommands() {
+  const commands = takeRuntimeCommands("push");
+  for (const command of commands) {
+    if (command.type === "stopAll") {
+      Object.values(runningStates)
+        .filter((state) => state?.running)
+        .forEach((state) => stopOne(state.tokenId));
+    } else if (command.type === "stopToken" && command.payload?.tokenId) {
+      stopOne(command.payload.tokenId);
+    }
+  }
 }
 
 /** 持久化当前推关会话，刷新后可自动恢复。 */
@@ -1692,6 +1731,8 @@ async function useTorchForSelected() {
 onMounted(() => {
   tickTimer = setInterval(() => {
     tickNow.value = Date.now();
+    publishPushRuntime();
+    handlePushCommands();
   }, 1000);
 
   // 恢复上次的推关参数（与是否有未结束会话无关）

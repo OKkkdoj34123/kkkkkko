@@ -170,3 +170,42 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 单测 201 → **207 项通过**（新增 `resolveBatchConfig` 5 项、联动开关 1 项）；
 ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
+
+## 第五轮：统一作战台（状态条 + 全局面板 + 运行态外置）
+
+### 目标与取舍
+
+把"主线推关"和"定时任务"放进同一个界面观察与轻操作，**不合并两个 7k 行 SFC**
+（合并需要拆分 state、双份定时器、keep-alive 失效，回归风险过高）。做法是把运行态外置 + 面板化。
+
+### 新增
+
+- `src/utils/runtimeStateCore.js`：运行态合并（`mergePushState` / `mergeBatchState`）、
+  账号状态计数、**命令总线**（按 push/batch 分通道，容量上限 50）。
+- `src/stores/runtimeState.js`：响应式包装 + `reportPushState` / `reportBatchState` /
+  `sendRuntimeCommand` / `takeRuntimeCommands`。
+- `src/components/Common/RuntimeStatusBar.vue`：布局顶部状态条——推关 x 个 / 暂停 y（含原因）、
+  定时执行中或下一任务倒计时、队列长度、打开作战台。
+- `src/components/Common/BattleConsolePanel.vue`：右侧抽屉作战台——四宫格汇总、推关账号表
+  （停止单号/全部）、定时任务表（立即执行/停止批量/下次执行倒计时）、排队列表、统一日志
+  （全部/推关/日常/定时）。
+
+### 改造
+
+- `DefaultLayout.vue`：状态条置于 `.main` 顶部；作战台挂布局级。
+- `PushingLevels.vue`：1s tick 内 `publishPushRuntime()` + `handlePushCommands()`
+  （支持 `stopAll` / `stopToken`）。
+- `BatchDailyTasks.vue`：倒计时循环内 `publishBatchRuntime()` + `handleBatchCommands()`
+  （支持 `runTask` / `stopBatch`）。
+- `useSchedulerHost.js`：每 10s 也发布任务列表，保证**没打开批量页**时状态条与作战台仍能列出任务。
+
+### 保留的行为（回归基线）
+
+- 定时调度仍在布局层 10s 轮询，执行器仍由批量页注册（未改动）。
+- 推关暂停/恢复、连接预算、引用计数、日志中心、会话快照逻辑均未改。
+- 作战台只发指令，不直接操作连接或战斗循环；页面未挂载时指令会等待被消费。
+
+### 验证
+
+- 新增 7 项单测（`runtimeStateCore`），全量 **214 项通过**。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功、dev server 编译四个新文件均 200。

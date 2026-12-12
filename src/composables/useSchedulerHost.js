@@ -10,6 +10,7 @@
  */
 
 import { ref } from "vue";
+import { reportBatchState } from "@/stores/runtimeState";
 import {
   calculateNextExecutionTime,
   matchesCronExpression,
@@ -137,6 +138,18 @@ const tick = () => {
   };
   const tasks = readTasks();
   publishScopes(tasks);
+  // 没打开批量页时也要让状态条/作战台看得到任务与下次执行时间
+  reportBatchState({
+    scheduledCount: tasks.filter((task) => task.enabled).length,
+    tasks: tasks.map((task) => ({
+      id: task.id,
+      name: task.name,
+      enabled: Boolean(task.enabled),
+      nextAt: task.enabled ? Number(calculateNextExecutionTime(task)) || null : null,
+      taskCount: (task.selectedTasks || []).length,
+      tokenCount: (task.connectedTokens || task.selectedTokens || []).length,
+    })),
+  });
   for (const task of tasks) {
     if (!task.enabled || !task.id) continue;
     if (!isDue(task, now)) continue;

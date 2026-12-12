@@ -3240,6 +3240,11 @@ import {
 } from "@/composables/useSchedulerHost";
 import { $emit } from "@/stores/events/index.ts";
 import { LOG_CATEGORY, pushGlobalLog } from "@/stores/logCenter";
+import {
+  countTokenStatus,
+  reportBatchState,
+  takeRuntimeCommands,
+} from "@/stores/runtimeState";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 // Import batch task modules
 import {
@@ -3906,6 +3911,51 @@ const loadBatchSettings = () => {
     applyPushLinkSettings();
   } catch (error) {
     console.error("Failed to load batch settings:", error);
+  }
+};
+
+/** 把批量/定时运行态发布给状态条与作战台。 */
+const publishBatchRuntime = () => {
+  const snapshot = scheduledQueue.snapshot();
+  reportBatchState({
+    isRunning: isRunning.value,
+    currentTask: snapshot.current?.name || "",
+    queue: (snapshot.pending || []).map((item) => item.name),
+    totalTokens: selectedTokens.value.length,
+    statusCount: countTokenStatus(tokenStatus.value),
+    scheduledCount: scheduledTasks.value.filter((task) => task.enabled).length,
+    tasks: scheduledTasks.value.map((task) => ({
+      id: task.id,
+      name: task.name,
+      enabled: Boolean(task.enabled),
+      nextAt: nextExecutionTimes.value[task.id] ?? null,
+      taskCount: (task.selectedTasks || []).length,
+      tokenCount: (task.connectedTokens || task.selectedTokens || []).length,
+    })),
+  });
+};
+
+/** 处理作战台下发的批量/定时指令。 */
+const handleBatchCommands = () => {
+  for (const command of takeRuntimeCommands("batch")) {
+    if (command.type === "runTask" && command.payload?.taskId) {
+      const task = scheduledTasks.value.find(
+        (item) => item.id === command.payload.taskId,
+      );
+      if (task && task.enabled) {
+        addLog(
+          {
+            time: new Date().toLocaleTimeString(),
+            message: `作战台触发：立即执行定时任务「${task.name}」`,
+            type: "info",
+          },
+          LOG_CATEGORY.SCHEDULE,
+        );
+        registerExecutorTask(task);
+      }
+    } else if (command.type === "stopBatch" && isRunning.value) {
+      stopBatch();
+    }
   }
 };
 
@@ -4696,6 +4746,8 @@ const updateCountdowns = () => {
 
   // 窗口发布统一由调度宿主负责（src/composables/useSchedulerHost.js），
   // 这里只维护页面上的倒计时展示。
+  publishBatchRuntime();
+  handleBatchCommands();
 };
 
 // 计算最短倒计时任务
