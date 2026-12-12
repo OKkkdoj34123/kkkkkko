@@ -61,7 +61,7 @@
             <span>主线推关</span>
           </router-link>
           <router-link
-            to="/admin/BattleConsole"
+            to="/admin/battle-console"
             class="nav-item"
             active-class="active"
           >

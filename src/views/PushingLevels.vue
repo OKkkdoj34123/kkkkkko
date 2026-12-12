@@ -313,6 +313,11 @@ import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
 import { createPushCircuit } from "@/utils/pushCircuit";
 import {
+  extractBossName,
+  extractLevel,
+  extractNextLevel,
+} from "@/utils/pushLevel";
+import {
   clearPushSession,
   loadPushSession,
   loadPushSettings,
@@ -1219,13 +1224,8 @@ async function runOneBattle(tokenId, tokenName) {
       );
       const body = responseBody(response);
       battleTime = pickNumber(body.battleTime, body.body?.battleTime) || 0;
-      const syncedLevel = pickNumber(
-        body.currLevel,
-        body.levelId,
-        body.body?.currLevel,
-      );
-      const syncedBossName =
-        body.bossName || body.body?.bossName || body.role?.bossName || "";
+      const syncedLevel = extractLevel(body);
+      const syncedBossName = extractBossName(body);
 
       if (syncedLevel !== null && syncedLevel !== state.level) {
         applyLevel(state, syncedLevel, syncedBossName);
@@ -1364,13 +1364,8 @@ async function runOneBattle(tokenId, tokenName) {
       );
       const body = responseBody(response);
       const success = Boolean(body.success || body.isWin);
-      const nextLevel = pickNumber(
-        body.currLevel,
-        body.nextLevel,
-        body.levelId,
-      );
-      const nextBossName =
-        body.bossName || body.body?.bossName || body.role?.bossName || "";
+      const nextLevel = extractNextLevel(body);
+      const nextBossName = extractBossName(body);
 
       if (success) {
         state.wins += 1;
@@ -1537,17 +1532,29 @@ async function startOne(tokenId) {
       {},
       10000,
     );
-    const roleBody = responseBody(roleInfo);
-    const level = pickNumber(
-      roleBody.levelId,
-      roleBody.body?.levelId,
-      roleBody.currLevel,
-    );
-    const bossName =
-      roleBody.bossName ||
-      roleBody.body?.bossName ||
-      roleBody.role?.bossName ||
-      "";
+    // 真实结构是 { role: { levelId, bossName } }，统一由 pushLevel 工具解析。
+    let level = extractLevel(roleInfo);
+    const bossName = extractBossName(roleInfo);
+
+    // 兜底：个别服 role_getroleinfo 不带关卡，用 calcleveltime 的角色信息再取一次。
+    if (level === null) {
+      try {
+        const calc = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "fight_calcleveltime",
+          {},
+          10000,
+        );
+        level = extractLevel(calc);
+      } catch (error) {
+        addLog(
+          tokenId,
+          tokenName,
+          `获取关卡兜底失败：${sanitizeError(error)}`,
+          "warning",
+        );
+      }
+    }
     if (level === null) {
       state.lastError = "未获取到推图数据（缺少关卡信息）";
       addLog(

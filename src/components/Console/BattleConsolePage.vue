@@ -47,7 +47,7 @@ import { useRouter } from "vue-router";
 import BattleConsoleContent from "@/components/Console/BattleConsoleContent.vue";
 import { batchRuntime, pushRuntime } from "@/stores/runtimeState";
 
-defineOptions({ name: "BattleConsole" });
+defineOptions({ name: "BattleConsolePage" });
 
 const router = useRouter();
 

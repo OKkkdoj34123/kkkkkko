@@ -140,6 +140,21 @@ const my_routes = [
           requiresToken: true,
         },
       },
+      {
+        // 作战台：显式注册，避免与自动路由同名导致 /admin 下这条被覆盖。
+        path: "battle-console",
+        name: "BattleConsole",
+        component: () => import("@/components/Console/BattleConsolePage.vue"),
+        meta: {
+          title: "作战台",
+          requiresToken: true,
+        },
+      },
+      {
+        // 兼容旧地址（此前挂在自动路由上）
+        path: "BattleConsole",
+        redirect: "/admin/battle-console",
+      },
       // 增加自动路由引用
       ...generatedRoutes,
     ],
@@ -152,6 +167,16 @@ const my_routes = [
       title: "WebSocket测试",
       requiresToken: true,
     },
+  },
+  {
+    // 自动路由时代的绝对地址，一并重定向
+    path: "/BattleConsole",
+    redirect: "/admin/battle-console",
+  },
+  {
+    // 自动路由时代的绝对地址，一并重定向
+    path: "/BattleConsole",
+    redirect: "/admin/battle-console",
   },
   // 兼容旧路由，重定向到新的token管理页面
   {

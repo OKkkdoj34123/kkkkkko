@@ -272,3 +272,65 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - 跨页锁：他人持有/过期抢占/自持不算他人（`crossTabLead.test.js` 5 例）。
 
 全量单测 **230 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功。
+
+## 第八轮：修复「未获取到推图数据」与作战台 404
+
+### 问题 1：主线推关 `levelId 为空`
+
+- **根因**：`role_getroleinfo` 的真实响应是 `{ role: { levelId, bossName, ... } }`（`src/utils/batch/tasksDungeon.js:312` 就是按 `roleInfo.role.levelId` 读取的），
+  而推关页前置校验只查了 `levelId / body.levelId / currLevel`，三层全落空 → 一律判定"无推图数据"并停止。
+- **修复**：
+  - 新增 `src/utils/pushLevel.js`：`extractLevel / extractBossName / extractNextLevel`，集中维护候选路径
+    （`role.levelId` → `role.currLevel` → `levelId` → `currLevel` → `role.level` 兜底），并兼容 `{body:{...}}` 与已拆包对象。
+  - `PushingLevels.vue` 前置校验改用 `extractLevel`；仍为空时用 `fight_calcleveltime` 兜底再取一次；
+    取不到才停止（保留原有保护）。
+  - 战斗中等级同步、结算后下一关同步同样改用工具，避免"前 3 场正常、结算后关卡不前进"。
+  - 优先级刻意把 `levelId` 放最前：`role.level` 可能是角色等级，不能当主线关卡。
+
+### 问题 2：作战台 `/admin/BattleConsole` 404
+
+- **根因**：`BattleConsole.vue` 放在 `src/views`，`unplugin-vue-router` 生成的自动路由是**绝对路径** `/BattleConsole`；
+  它被 `...generatedRoutes` 同时展开到 `/admin` children 与顶层，绝对路径不会继承 `/admin` 前缀，
+  因此 `/admin/BattleConsole` 这条从未存在（页面显示的是应用自己的 404）。
+- **修复**：
+  - 页面移到 `src/components/Console/BattleConsolePage.vue`（不在自动路由扫描目录）。
+  - `router/index.js` 显式注册 `{ path: "battle-console", name: "BattleConsole" }`（相对路径 → `/admin/battle-console`）。
+  - 旧地址 `/admin/BattleConsole` 与 `/BattleConsole` 均 302 到新地址。
+  - 菜单与状态条入口改为 `/admin/battle-console`；`typed-router.d.ts` 已不再包含自动路由项。
+
+### 验证
+
+- 单测 **230 → 237 项通过**（新增 `pushLevel` 7 项：role 层级、扁平结构、字符串数字、缺失、优先级、BOSS、下一关）。
+- `typed-router.d.ts` 中 `BattleConsole` 自动路由项为 0；产物含 `BattleConsolePage` 分包与 `battle-console` 路由串。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功。
+
+## 第八轮：修复「未获取到推图数据」与作战台 404
+
+### 问题 1：主线推关 `levelId 为空`
+
+- **根因**：`role_getroleinfo` 的真实响应是 `{ role: { levelId, bossName, ... } }`（`src/utils/batch/tasksDungeon.js:312` 就是按 `roleInfo.role.levelId` 读取的），
+  而推关页前置校验只查了 `levelId / body.levelId / currLevel`，三层全落空 → 一律判定"无推图数据"并停止。
+- **修复**：
+  - 新增 `src/utils/pushLevel.js`：`extractLevel / extractBossName / extractNextLevel`，集中维护候选路径
+    （`role.levelId` → `role.currLevel` → `levelId` → `currLevel` → `role.level` 兜底），并兼容 `{body:{...}}` 与已拆包对象。
+  - `PushingLevels.vue` 前置校验改用 `extractLevel`；仍为空时用 `fight_calcleveltime` 兜底再取一次；
+    取不到才停止（保留原有保护）。
+  - 战斗中等级同步、结算后下一关同步同样改用工具，避免"前 3 场正常、结算后关卡不前进"。
+  - 优先级刻意把 `levelId` 放最前：`role.level` 可能是角色等级，不能当主线关卡。
+
+### 问题 2：作战台 `/admin/BattleConsole` 404
+
+- **根因**：`BattleConsole.vue` 放在 `src/views`，`unplugin-vue-router` 生成的自动路由是**绝对路径** `/BattleConsole`；
+  它被 `...generatedRoutes` 同时展开到 `/admin` children 与顶层，绝对路径不会继承 `/admin` 前缀，
+  因此 `/admin/BattleConsole` 这条从未存在（页面显示的是应用自己的 404）。
+- **修复**：
+  - 页面移到 `src/components/Console/BattleConsolePage.vue`（不在自动路由扫描目录）。
+  - `router/index.js` 显式注册 `{ path: "battle-console", name: "BattleConsole" }`（相对路径 → `/admin/battle-console`）。
+  - 旧地址 `/admin/BattleConsole` 与 `/BattleConsole` 均 302 到新地址。
+  - 菜单与状态条入口改为 `/admin/battle-console`；`typed-router.d.ts` 已不再包含自动路由项。
+
+### 验证
+
+- 单测 **230 → 237 项通过**（新增 `pushLevel` 7 项：role 层级、扁平结构、字符串数字、缺失、优先级、BOSS、下一关）。
+- `typed-router.d.ts` 中 `BattleConsole` 自动路由项为 0；产物含 `BattleConsolePage` 分包与 `battle-console` 路由串。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功。

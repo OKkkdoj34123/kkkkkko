@@ -65,7 +65,7 @@ onBeforeUnmount(() => {
   timer = null;
 });
 
-const openConsole = () => router.push("/admin/BattleConsole");
+const openConsole = () => router.push("/admin/battle-console");
 
 const pushTagType = computed(() => {
   if (pushRuntime.pausedCount > 0) return "warning";

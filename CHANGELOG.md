@@ -1,5 +1,31 @@
 # 更新日志
 
+## [2.0.9] - 2026-12-12
+
+### 🐛 修复
+
+- **主线推关"未获取到推图数据"**：`role_getroleinfo` 的关卡在 `role.levelId`，此前只查 `levelId/body.levelId/currLevel` 永远为空。新增 `pushLevel` 工具统一解析（levelId 优先，`role.level` 仅兜底），并用 `fight_calcleveltime` 做二次兜底。
+- **作战台 404**：页面移出 `src/views`（避免自动路由生成绝对路径 `/BattleConsole`），改为显式子路由 `battle-console`；旧地址 `/admin/BattleConsole`、`/BattleConsole` 自动重定向。
+
+### ✅ 验证
+
+单测 230 → **237 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功；产物含 `BattleConsolePage` 分包与 `battle-console` 路由。
+
+---
+
+## [2.0.9] - 2026-12-12
+
+### 🐛 修复
+
+- **主线推关"未获取到推图数据"**：`role_getroleinfo` 的关卡在 `role.levelId`，此前只查 `levelId/body.levelId/currLevel` 永远为空。新增 `pushLevel` 工具统一解析（levelId 优先，`role.level` 仅兜底），并用 `fight_calcleveltime` 做二次兜底。
+- **作战台 404**：页面移出 `src/views`（避免自动路由生成绝对路径 `/BattleConsole`），改为显式子路由 `battle-console`；旧地址 `/admin/BattleConsole`、`/BattleConsole` 自动重定向。
+
+### ✅ 验证
+
+单测 230 → **237 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功；产物含 `BattleConsolePage` 分包与 `battle-console` 路由。
+
+---
+
 ## [2.0.8] - 2026-12-12
 
 ### 🐛 已知缺陷修复
