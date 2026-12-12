@@ -25,6 +25,13 @@
             日常 {{ logStats.byCategory.daily }} / 定时
             {{ logStats.byCategory.schedule }}）
           </n-tag>
+          <n-tag
+            size="small"
+            :bordered="false"
+            :title="`每个账号独立保留 ${logStats.perToken.limit} 条，超出后覆盖最早的记录；当前账号数 ${logStats.perToken.accounts}`"
+          >
+            单账号 {{ logStats.perToken.max }}/{{ logStats.perToken.limit }}
+          </n-tag>
         </div>
       </template>
 

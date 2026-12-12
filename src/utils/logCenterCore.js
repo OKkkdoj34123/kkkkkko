@@ -24,6 +24,8 @@ export const LOG_LEVEL = {
 };
 
 const DEFAULT_CAPACITY = 2000;
+// 每个账号独立的 FIFO 上限（需求：单账号 2000 条，超出按先进先出覆盖）
+const DEFAULT_PER_TOKEN_CAPACITY = 2000;
 
 const normalizeEntry = (entry, seq, now) => ({
   id: `log_${seq}`,
@@ -42,7 +44,8 @@ const normalizeEntry = (entry, seq, now) => ({
 
 /**
  * @param {object} [options] 配置。
- * @param {number} [options.capacity] 保留条数。
+ * @param {number} [options.capacity] 全局保留条数（"全部"视图）。
+ * @param {number} [options.perTokenCapacity] 单账号保留条数（FIFO）。
  * @param {Function} [options.now] 时间源（测试可注入）。
  * @returns {object} 环形日志缓冲。
  */
@@ -51,12 +54,19 @@ export function createLogRing(options = {}) {
     Number.isInteger(options.capacity) && options.capacity > 0
       ? options.capacity
       : DEFAULT_CAPACITY;
+  const perTokenCapacity =
+    Number.isInteger(options.perTokenCapacity) && options.perTokenCapacity > 0
+      ? options.perTokenCapacity
+      : DEFAULT_PER_TOKEN_CAPACITY;
   const now = options.now || (() => Date.now());
 
-  /** @type {Array<object>} */
+  /** @type {Array<object>} 全局视图（"全部"分类） */
   let entries = [];
+  /** @type {Map<string, Array<object>>} 单账号视图，各自 FIFO */
+  const perToken = new Map();
   let seq = 0;
   let dropped = 0;
+  let perTokenDropped = 0;
 
   const stats = () => {
     const byCategory = { push: 0, daily: 0, schedule: 0 };
@@ -65,7 +75,22 @@ export function createLogRing(options = {}) {
       byCategory[entry.category] += 1;
       byLevel[entry.level] += 1;
     }
-    return { total: entries.length, byCategory, byLevel, dropped, capacity };
+    let maxPerToken = 0;
+    for (const list of perToken.values())
+      if (list.length > maxPerToken) maxPerToken = list.length;
+    return {
+      total: entries.length,
+      byCategory,
+      byLevel,
+      dropped,
+      capacity,
+      perToken: {
+        limit: perTokenCapacity,
+        accounts: perToken.size,
+        max: maxPerToken,
+        dropped: perTokenDropped,
+      },
+    };
   };
 
   return {
@@ -78,10 +103,36 @@ export function createLogRing(options = {}) {
       seq += 1;
       const normalized = normalizeEntry(entry, seq, now());
       entries.push(normalized);
+
+      // 单账号 FIFO：超出上限时移除该账号最旧的一条，并同步从全局视图剔除
+      if (normalized.tokenId) {
+        const key = String(normalized.tokenId);
+        const bucket = perToken.get(key) || [];
+        bucket.push(normalized);
+        if (bucket.length > perTokenCapacity) {
+          const overflow = bucket.length - perTokenCapacity;
+          const removed = bucket.splice(0, overflow);
+          perTokenDropped += removed.length;
+          for (const old of removed) {
+            const index = entries.indexOf(old);
+            if (index >= 0) entries.splice(index, 1);
+          }
+        }
+        perToken.set(key, bucket);
+      }
+
+      // 全局 FIFO：同时把被挤掉的条目从对应账号桶里摘掉，避免"看不见但还占着"
       if (entries.length > capacity) {
         const overflow = entries.length - capacity;
-        entries.splice(0, overflow);
-        dropped += overflow;
+        const removed = entries.splice(0, overflow);
+        dropped += removed.length;
+        for (const old of removed) {
+          if (!old.tokenId) continue;
+          const bucket = perToken.get(String(old.tokenId));
+          if (!bucket) continue;
+          const index = bucket.indexOf(old);
+          if (index >= 0) bucket.splice(index, 1);
+        }
       }
       return normalized;
     },
@@ -96,7 +147,10 @@ export function createLogRing(options = {}) {
      * @returns {Array<object>} 命中的日志（按时间正序）。
      */
     query(filter = {}) {
-      let result = entries;
+      // 指定账号时走该账号自己的缓冲，可拿到完整 2000 条（不受全局容量影响）
+      let result = filter.tokenId
+        ? perToken.get(String(filter.tokenId)) || []
+        : entries;
       if (filter.category)
         result = result.filter((entry) => entry.category === filter.category);
       if (filter.level)
@@ -114,7 +168,9 @@ export function createLogRing(options = {}) {
 
     clear() {
       entries = [];
+      perToken.clear();
       dropped = 0;
+      perTokenDropped = 0;
     },
 
     /** 导出为纯文本，便于复制排查。 */
@@ -130,5 +186,14 @@ export function createLogRing(options = {}) {
     },
 
     stats,
+
+    /**
+     * 某个账号当前保留的条数（用于界面展示上限占用）。
+     * @param {string} tokenId 账号 id。
+     * @returns {number} 条数。
+     */
+    countOf(tokenId) {
+      return (perToken.get(String(tokenId)) || []).length;
+    },
   };
 }

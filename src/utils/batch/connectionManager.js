@@ -23,7 +23,15 @@ const budget = {
   globalMax: 6,
   quotas: { push: 2, batch: 4 },
   used: { push: 0, batch: 0 },
+  // 最近一次"想用槽位"的时间与排队人数，用于判断对端是否真的空闲
+  demand: { push: 0, batch: 0 },
+  waiters: { push: 0, batch: 0 },
 };
+
+// 新建 WebSocket 的并发闸门：配额再大，同一时刻也只允许 N 条在握手，
+// 否则服务器侧容易直接超时（表现为"重连 9 次全部 8000ms 未就绪"）。
+const connectGate = { active: 0, max: 2 };
+const CONNECT_POLL_MS = 200;
 
 const normalizeOwner = (owner) => (OWNERS.includes(owner) ? owner : "batch");
 
@@ -66,8 +74,47 @@ export function getConnectionBudget() {
     globalMax: budget.globalMax,
     quotas: { ...budget.quotas },
     used: { ...budget.used },
+    waiters: { ...budget.waiters },
     total: totalUsed(),
+    connect: { ...connectGate },
   };
+}
+
+/**
+ * 配置"同时握手"的并发上限。
+ * @param {number} value 允许同时建立的连接数（1-10）。
+ * @returns {void}
+ */
+export function setConnectConcurrency(value) {
+  const next = Math.floor(Number(value));
+  if (Number.isFinite(next) && next > 0)
+    connectGate.max = Math.min(10, Math.max(1, next));
+}
+
+/**
+ * 申请一个"可以开始握手"的许可。
+ * @param {object} [options] 选项。
+ * @param {Function} [options.shouldStop] 返回 true 时抛 interrupted。
+ * @returns {Promise<void>} 获得许可后 resolve。
+ */
+export async function acquireConnectPermit({ shouldStop = () => false } = {}) {
+  for (;;) {
+    if (shouldStop()) {
+      const error = new Error("任务已停止，取消连接");
+      error.interrupted = true;
+      throw error;
+    }
+    if (connectGate.active < connectGate.max) {
+      connectGate.active += 1;
+      return;
+    }
+    await new Promise((r) => setTimeout(r, CONNECT_POLL_MS));
+  }
+}
+
+/** 释放握手许可。 */
+export function releaseConnectPermit() {
+  if (connectGate.active > 0) connectGate.active -= 1;
 }
 
 /**
@@ -113,24 +160,43 @@ export async function acquireConnectionSlot({
     }
   };
 
+  const otherKey = ownerKey === "push" ? "batch" : "push";
   let notified = false;
-  for (;;) {
-    assertNotStopped();
-    const quotaLeft = budget.used[ownerKey] < budget.quotas[ownerKey];
-    const globalLeft = totalUsed() < budget.globalMax;
-    if (quotaLeft && globalLeft) {
-      budget.used[ownerKey] += 1;
-      return syncActive();
+  let waiting = false;
+  try {
+    for (;;) {
+      assertNotStopped();
+      budget.demand[ownerKey] = Date.now();
+
+      const globalLeft = totalUsed() < budget.globalMax;
+      const quotaLeft = budget.used[ownerKey] < budget.quotas[ownerKey];
+      // 超出本方配额时允许"借用"剩余全局槽位，但仅当对方最近 5 秒没有需求，
+      // 否则会出现"一方占满 6 个、另一方永远排队"的死锁观感。
+      const otherIdle = Date.now() - (budget.demand[otherKey] || 0) > 5000;
+      const otherFull = budget.used[otherKey] >= budget.quotas[otherKey];
+      const canBorrow = globalLeft && (otherIdle || otherFull);
+
+      if (globalLeft && (quotaLeft || canBorrow)) {
+        budget.used[ownerKey] += 1;
+        return syncActive();
+      }
+
+      if (!waiting) {
+        waiting = true;
+        budget.waiters[ownerKey] += 1;
+      }
+      if (!notified) {
+        notified = true;
+        onWait?.({
+          owner: ownerKey,
+          reason: quotaLeft ? "global" : "quota",
+          budget: getConnectionBudget(),
+        });
+      }
+      await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
     }
-    if (!notified) {
-      notified = true;
-      onWait?.({
-        owner: ownerKey,
-        reason: quotaLeft ? "global" : "quota",
-        budget: getConnectionBudget(),
-      });
-    }
-    await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
+  } finally {
+    if (waiting && budget.waiters[ownerKey] > 0) budget.waiters[ownerKey] -= 1;
   }
 }
 
@@ -244,11 +310,16 @@ export function createConnectionManager({
         `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
       );
 
-      tokenStore.createWebSocketConnection(
-        tokenId,
-        latestToken.token,
-        latestToken.wsUrl,
-      );
+      await acquireConnectPermit({ shouldStop });
+      try {
+        tokenStore.createWebSocketConnection(
+          tokenId,
+          latestToken.token,
+          latestToken.wsUrl,
+        );
+      } finally {
+        releaseConnectPermit();
+      }
       connected = await waitForConnection(tokenId);
 
       if (!connected && maxRetries > 0) {

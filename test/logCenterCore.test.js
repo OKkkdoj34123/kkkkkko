@@ -67,3 +67,46 @@ test("clear resets entries and dropped counters", () => {
   assert.equal(ring.all().length, 0);
   assert.equal(ring.stats().dropped, 0);
 });
+
+test("each account keeps at most its own cap and drops oldest first", () => {
+  const ring = createLogRing({ capacity: 10000, perTokenCapacity: 3 });
+  for (let i = 1; i <= 5; i += 1)
+    ring.push({ category: "push", message: `A-${i}`, tokenId: "A" });
+  const kept = ring.query({ tokenId: "A" });
+  assert.deepEqual(
+    kept.map((item) => item.message),
+    ["A-3", "A-4", "A-5"],
+  );
+  assert.equal(ring.stats().perToken.max, 3);
+  assert.equal(ring.stats().perToken.dropped, 2);
+});
+
+test("per-account caps are independent", () => {
+  const ring = createLogRing({ capacity: 10000, perTokenCapacity: 2 });
+  for (let i = 0; i < 3; i += 1) {
+    ring.push({ category: "push", message: `A${i}`, tokenId: "A" });
+    ring.push({ category: "push", message: `B${i}`, tokenId: "B" });
+  }
+  assert.equal(ring.countOf("A"), 2);
+  assert.equal(ring.countOf("B"), 2);
+});
+
+test("trimming the global view also removes it from the account bucket", () => {
+  const ring = createLogRing({ capacity: 2, perTokenCapacity: 10 });
+  ring.push({ category: "push", message: "A1", tokenId: "A" });
+  ring.push({ category: "push", message: "A2", tokenId: "A" });
+  ring.push({ category: "push", message: "A3", tokenId: "A" });
+  assert.equal(ring.countOf("A"), 2, "全局裁剪后账号桶不应残留");
+  assert.deepEqual(
+    ring.query({ tokenId: "A" }).map((item) => item.message),
+    ["A2", "A3"],
+  );
+});
+
+test("logs without a token are only bounded by the global cap", () => {
+  const ring = createLogRing({ capacity: 3, perTokenCapacity: 2 });
+  for (let i = 0; i < 5; i += 1)
+    ring.push({ category: "schedule", message: `S${i}` });
+  assert.equal(ring.all().length, 3);
+  assert.equal(ring.stats().perToken.accounts, 0);
+});

@@ -34,9 +34,12 @@
                 v-if="shortestCountdownTask"
                 style="font-size: 14px; font-weight: 500; color: #1677ff"
               >
-                即将执行：{{ shortestCountdownTask.task.name }} ({{
-                  shortestCountdownTask.countdown.formatted
-                }})
+                即将执行：{{ shortestCountdownTask.task.name }}（{{
+                  formatCountdownClock(
+                    shortestCountdownTask.countdown.remainingTime,
+                  )
+                }}
+                后）
               </div>
               <div v-else style="font-size: 14px; color: #6c757d">
                 暂无定时任务
@@ -4800,6 +4803,20 @@ const updateCountdowns = () => {
   // 这里只维护页面上的倒计时展示。
   publishBatchRuntime();
   handleBatchCommands();
+};
+
+/**
+ * 统一 mm:ss 倒计时格式（与顶部状态条一致）。
+ * @param {number} ms 剩余毫秒。
+ * @returns {string} 形如 04:28。
+ */
+const formatCountdownClock = (ms) => {
+  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mmss = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  return hours > 0 ? `${hours}:${mmss}` : mmss;
 };
 
 // 计算最短倒计时任务

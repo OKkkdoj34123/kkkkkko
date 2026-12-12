@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  acquireConnectionSlot,
+  acquireConnectPermit,
   connectionQueue,
   createConnectionManager,
+  getConnectionBudget,
+  releaseConnectionSlot,
+  releaseConnectPermit,
   resetConnectionBudget,
+  setConnectConcurrency,
 } from "../src/utils/batch/connectionManager.js";
 
 /**
@@ -115,4 +121,49 @@ test("a missing token is reported before any connection attempt", async () => {
   );
   assert.equal(state.created, 0);
   assert.equal(connectionQueue.active, 0);
+});
+
+test("a page may borrow spare global slots while the other side is idle", async () => {
+  resetConnectionBudget({
+    globalMax: 3,
+    quotas: { push: 1, batch: 2 },
+    used: { push: 0, batch: 0 },
+  });
+  assert.equal(await acquireConnectionSlot({ owner: "push" }), 1);
+  assert.equal(
+    await acquireConnectionSlot({ owner: "push" }),
+    2,
+    "空闲的对方配额应可被借用",
+  );
+  assert.equal(await acquireConnectionSlot({ owner: "push" }), 3);
+  assert.equal(getConnectionBudget().used.push, 3);
+
+  // 全局已满 → 继续申请必须排队，释放一个后放行
+  let granted = false;
+  const pending = acquireConnectionSlot({ owner: "batch" }).then(() => {
+    granted = true;
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(granted, false, "全局已满时应排队");
+  releaseConnectionSlot("push");
+  await pending;
+  assert.equal(granted, true);
+  releaseConnectionSlot("push");
+  releaseConnectionSlot("push");
+  releaseConnectionSlot("batch");
+});
+
+test("the connect gate limits simultaneous handshakes", async () => {
+  setConnectConcurrency(1);
+  await acquireConnectPermit();
+  let second = false;
+  const pending = acquireConnectPermit().then(() => {
+    second = true;
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(second, false);
+  releaseConnectPermit();
+  await pending;
+  releaseConnectPermit();
+  setConnectConcurrency(2);
 });

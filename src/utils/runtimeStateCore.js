@@ -10,6 +10,7 @@
 export const PUSH_STATE_DEFAULT = {
   runningCount: 0,
   pausedCount: 0,
+  queuedCount: 0,
   pauseReason: "",
   stoppedReason: "",
   leader: true,
@@ -108,6 +109,8 @@ export function mergePushState(base, patch = {}, now = Date.now()) {
         retries: numeric(token.retries),
         countdown: numeric(token.countdown),
         paused: Boolean(token.paused),
+        phase: String(token.phase || "idle"),
+        stoppedReason: String(token.stoppedReason || ""),
       }))
     : base.tokens;
   return {
@@ -115,6 +118,7 @@ export function mergePushState(base, patch = {}, now = Date.now()) {
     ...patch,
     runningCount: numeric(patch.runningCount, base.runningCount),
     pausedCount: numeric(patch.pausedCount, base.pausedCount),
+    queuedCount: numeric(patch.queuedCount, base.queuedCount),
     pauseReason: patch.pauseReason ?? base.pauseReason,
     stoppedReason: patch.stoppedReason ?? base.stoppedReason,
     tokens,

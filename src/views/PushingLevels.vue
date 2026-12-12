@@ -190,10 +190,11 @@
         <div class="running-body">
           <template v-if="card.running">
             <div class="countdown-row">
-              <span class="countdown-text"
-                >战斗剩余 {{ formatDuration(card.countdown) }}</span
-              >
+              <span class="countdown-text" :title="phaseText(card)">{{
+                phaseText(card)
+              }}</span>
               <n-progress
+                v-if="card.phase === 'battling'"
                 class="inline-progress"
                 type="line"
                 :percentage="progressPercent(card)"
@@ -302,8 +303,10 @@ import { reportPushState, takeRuntimeCommands } from "@/stores/runtimeState";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   acquireConnectionSlot,
+  acquireConnectPermit,
   configureConnectionBudget,
   releaseConnectionSlot,
+  releaseConnectPermit,
 } from "@/utils/batch/connectionManager";
 import {
   closeConnectionIfUnused,
@@ -467,6 +470,8 @@ const runningCards = computed(() => {
         countdown: state.countdown || 0,
         totalTime: state.totalTime || 0,
         lastError: state.lastError || "",
+        phase: state.phase || "idle",
+        stoppedReason: state.stoppedReason || "",
         torchLabel: getTorchLabel(state),
       };
     });
@@ -656,6 +661,7 @@ function initState(tokenId, tokenName) {
     }),
     paused: false, // 因临近定时任务而暂停推关
     stoppedReason: "", // 熔断/异常终止原因，用于界面留痕
+    phase: "idle", // idle|waiting-slot|waiting-window|connecting|reconnecting|battling|stopped
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -723,6 +729,8 @@ function publishPushRuntime() {
   reportPushState({
     runningCount: states.length,
     pausedCount: paused.length,
+    queuedCount: states.filter((state) => state.phase === "waiting-slot")
+      .length,
     pauseReason: paused.length
       ? runtimeCoordinator.canPush(paused[0].tokenId).reason || "已暂停推关"
       : "",
@@ -738,6 +746,7 @@ function publishPushRuntime() {
       retries: state.retries,
       countdown: state.countdown,
       paused: Boolean(state.paused),
+      phase: state.phase || "idle",
       stoppedReason: state.stoppedReason || "",
     })),
   });
@@ -878,6 +887,30 @@ function applyLevel(state, level, serverBossName = "") {
   }
 }
 
+/**
+ * 把内部运行阶段转成给用户看的文案（避免"战斗剩余 0 秒"这类误导）。
+ * @param {object} card 卡片数据。
+ * @returns {string} 阶段文案。
+ */
+function phaseText(card) {
+  switch (card.phase) {
+    case "battling":
+      return `战斗剩余 ${formatDuration(card.countdown)}`;
+    case "waiting-slot":
+      return "排队等待连接";
+    case "connecting":
+      return "正在连接…";
+    case "reconnecting":
+      return "连接断开，重连中…";
+    case "waiting-window":
+      return "等待定时任务结束";
+    case "stopped":
+      return card.stoppedReason || "已停止";
+    default:
+      return "准备中…";
+  }
+}
+
 function formatDuration(seconds) {
   const safeSeconds = Math.max(0, Number(seconds) || 0);
   const minutes = Math.floor(safeSeconds / 60);
@@ -937,6 +970,7 @@ async function ensureConnected(tokenId, options = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const state = runningStates[tokenId];
     if (state?.stopFlag) return false;
+    if (state) state.phase = attempt > 1 ? "reconnecting" : "connecting";
 
     if (attempt > 1) {
       // 指数退避 + ±20% 抖动，避免多账号同时重连打爆服务器
@@ -955,11 +989,21 @@ async function ensureConnected(tokenId, options = {}) {
     }
 
     try {
-      await tokenStore.createWebSocketConnection(
-        tokenId,
-        token.token,
-        token.wsUrl,
-      );
+      // 握手也有并发闸门：同时拉起 6 条连接时服务器容易直接超时
+      await acquireConnectPermit({
+        shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
+      });
+      try {
+        await tokenStore.createWebSocketConnection(
+          tokenId,
+          token.token,
+          token.wsUrl,
+        );
+      } finally {
+        // createWebSocketConnection 返回后握手仍在后台进行，这里立刻归还许可，
+        // 让下一批账号有机会开始握手（真正的等待由 waitConnected 承担）。
+        releaseConnectPermit();
+      }
       if (await waitConnected(tokenId, connectWaitMs)) {
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         return true;
@@ -981,6 +1025,12 @@ async function ensureConnected(tokenId, options = {}) {
     `重连 ${maxAttempts} 次仍失败，放弃该账号`,
     "error",
   );
+  const failedState = runningStates[tokenId];
+  if (failedState) {
+    failedState.phase = "stopped";
+    failedState.stoppedReason = `连接失败（重试 ${maxAttempts} 次）`;
+    failedState.lastError = "WebSocket 未连接";
+  }
   return false;
 }
 
@@ -1164,6 +1214,7 @@ async function waitForPushWindow(state, tokenId, tokenName) {
 
   if (!state.paused) {
     state.paused = true;
+    state.phase = "waiting-window";
     addLog(
       tokenId,
       tokenName,
@@ -1293,6 +1344,7 @@ async function runOneBattle(tokenId, tokenName) {
 
   state.totalTime = battleTime;
   state.countdown = battleTime;
+  state.phase = "battling";
   state.battles += 1;
   addLog(
     tokenId,
@@ -1486,6 +1538,7 @@ async function startOne(tokenId) {
     configureConnectionBudget({
       quotas: { push: Math.max(1, maxConcurrent.value) },
     });
+    state.phase = "waiting-slot";
     await acquireConnectionSlot({
       owner: "push",
       shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
@@ -1494,12 +1547,13 @@ async function startOne(tokenId) {
           tokenId,
           tokenName,
           reason === "quota"
-            ? `推关连接配额已满（${budget.used.push}/${budget.quotas.push}），排队等待…`
-            : `全局连接数已达上限（${budget.total}/${budget.globalMax}），排队等待…`,
+            ? `推关配额已满（推关 ${budget.used.push}/${budget.quotas.push}，全局 ${budget.total}/${budget.globalMax}），排队等待…`
+            : `全局连接已满（${budget.total}/${budget.globalMax}），排队等待…`,
           "warning",
         ),
     });
     state.ownsSlot = true;
+    state.phase = "connecting";
   } catch (error) {
     state.running = false;
     state.lastError = error?.message || "等待连接槽位被取消";

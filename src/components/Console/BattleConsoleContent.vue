@@ -3,12 +3,20 @@
     <div class="bc-summary">
       <n-statistic label="推关账号" :value="pushRuntime.runningCount" />
       <n-statistic label="暂停账号" :value="pushRuntime.pausedCount" />
+      <n-statistic label="等待连接" :value="pushRuntime.queuedCount" />
       <n-statistic label="日常执行中" :value="batchRuntime.isRunning ? 1 : 0" />
-      <n-statistic label="排队任务" :value="batchRuntime.queue.length" />
-      <n-statistic
-        label="连接占用"
-        :value="`${budget.total}/${budget.globalMax}`"
-      />
+      <div class="bc-budget">
+        <div class="bc-budget-label">连接占用</div>
+        <div class="bc-budget-value">
+          {{ budget.total
+          }}<span class="bc-budget-max">/{{ budget.globalMax }}</span>
+        </div>
+        <div class="bc-budget-detail">
+          推关 {{ budget.used.push }}/{{ budget.quotas.push }} · 日常
+          {{ budget.used.batch }}/{{ budget.quotas.batch }} · 握手
+          {{ budget.connect.active }}/{{ budget.connect.max }}
+        </div>
+      </div>
     </div>
 
     <n-alert
@@ -38,37 +46,21 @@
           <div v-if="!pushRuntime.tokens.length" class="bc-empty">
             当前没有正在推关的账号
           </div>
-          <div
-            v-for="token in pushRuntime.tokens"
-            :key="token.id"
-            class="bc-row"
-          >
+          <div v-for="token in sortedPushTokens" :key="token.id" class="bc-row">
             <span class="bc-name" :title="token.name">{{
               token.name || token.id
             }}</span>
-            <span class="bc-meta">Lv.{{ token.level }}</span>
+            <span class="bc-meta">{{
+              token.level > 0 ? `Lv.${token.level}` : "关卡 --"
+            }}</span>
             <span class="bc-meta">{{ token.wins }}胜{{ token.losses }}败</span>
             <n-tag
               size="tiny"
-              :type="
-                token.stoppedReason
-                  ? 'error'
-                  : token.paused
-                    ? 'warning'
-                    : 'success'
-              "
+              :type="phaseTagType(token)"
               :bordered="false"
               :title="token.stoppedReason || ''"
             >
-              {{
-                token.stoppedReason
-                  ? "已停止"
-                  : token.paused
-                    ? "暂停"
-                    : token.countdown > 0
-                      ? `${token.countdown}s`
-                      : "进行中"
-              }}
+              {{ phaseLabel(token) }}
             </n-tag>
             <n-button
               size="tiny"
@@ -147,12 +139,15 @@
     <n-divider title-placement="left" style="margin: 14px 0 8px 0">
       统一日志
     </n-divider>
-    <n-tabs v-model:value="logCategory" type="segment" size="small">
-      <n-tab-pane name="all" tab="全部" />
-      <n-tab-pane name="push" tab="推关" />
-      <n-tab-pane name="daily" tab="日常" />
-      <n-tab-pane name="schedule" tab="定时" />
-    </n-tabs>
+    <div class="bc-log-head">
+      <n-tabs v-model:value="logCategory" type="segment" size="small">
+        <n-tab-pane name="all" tab="全部" />
+        <n-tab-pane name="push" tab="推关" />
+        <n-tab-pane name="daily" tab="日常" />
+        <n-tab-pane name="schedule" tab="定时" />
+      </n-tabs>
+      <span class="bc-log-cap">每账号最多保留 2000 条，超出按先进先出覆盖</span>
+    </div>
     <div class="bc-logs">
       <div
         v-for="entry in visibleLogs"
@@ -210,6 +205,59 @@ const visibleLogs = computed(() => {
   return filtered.slice(-200);
 });
 
+const PHASE_LABELS = {
+  battling: "战斗中",
+  "waiting-slot": "排队中",
+  connecting: "连接中",
+  reconnecting: "重连中",
+  "waiting-window": "等定时任务",
+  stopped: "已停止",
+  idle: "准备中",
+};
+
+const PHASE_ORDER = {
+  battling: 0,
+  connecting: 1,
+  reconnecting: 1,
+  "waiting-window": 2,
+  "waiting-slot": 3,
+  idle: 4,
+  stopped: 5,
+};
+
+/**
+ * 账号阶段的展示文案。
+ * @param {object} token 账号快照。
+ * @returns {string} 文案。
+ */
+const phaseLabel = (token) => {
+  if (token.stoppedReason) return "已停止";
+  if (token.paused) return "等定时任务";
+  if (token.phase === "battling" && token.countdown > 0)
+    return `战斗中 ${token.countdown}s`;
+  return PHASE_LABELS[token.phase] || "进行中";
+};
+
+/**
+ * 阶段对应的标签颜色。
+ * @param {object} token 账号快照。
+ * @returns {"default"|"success"|"warning"|"error"|"info"} 标签类型。
+ */
+const phaseTagType = (token) => {
+  if (token.stoppedReason) return "error";
+  if (token.paused || token.phase === "waiting-window") return "warning";
+  if (token.phase === "waiting-slot") return "default";
+  if (token.phase === "battling") return "success";
+  return "info";
+};
+
+// 排序：在打/在连的排前面，排队与已停止靠后
+const sortedPushTokens = computed(() =>
+  [...(pushRuntime.tokens || [])].sort(
+    (a, b) => (PHASE_ORDER[a.phase] ?? 9) - (PHASE_ORDER[b.phase] ?? 9),
+  ),
+);
+
 const formatTime = (ts) => new Date(ts).toLocaleTimeString();
 const categoryLabel = (value) => LOG_CATEGORY_LABELS[value] || value;
 
@@ -251,6 +299,48 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.bc-budget {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bc-budget-label {
+  font-size: 12px;
+  color: #86909c;
+}
+
+.bc-budget-value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.bc-budget-max {
+  font-size: 14px;
+  color: #86909c;
+  font-weight: 400;
+}
+
+.bc-budget-detail {
+  font-size: 11px;
+  color: #86909c;
+  white-space: nowrap;
+}
+
+.bc-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bc-log-cap {
+  font-size: 11px;
+  color: #86909c;
+  white-space: nowrap;
 }
 
 .bc-columns {
@@ -353,6 +443,48 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
 }
 
 @media (max-width: 900px) {
+  .bc-budget {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .bc-budget-label {
+    font-size: 12px;
+    color: #86909c;
+  }
+
+  .bc-budget-value {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.1;
+  }
+
+  .bc-budget-max {
+    font-size: 14px;
+    color: #86909c;
+    font-weight: 400;
+  }
+
+  .bc-budget-detail {
+    font-size: 11px;
+    color: #86909c;
+    white-space: nowrap;
+  }
+
+  .bc-log-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .bc-log-cap {
+    font-size: 11px;
+    color: #86909c;
+    white-space: nowrap;
+  }
+
   .bc-columns {
     grid-template-columns: minmax(0, 1fr);
   }
