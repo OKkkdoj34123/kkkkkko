@@ -145,3 +145,28 @@ npx vite build                 # 成功
 
 新增 7 项单测（协调器执行期范围 2、会话快照 5），全量 **201 项通过**；
 ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
+
+## 第四轮：任务级分批延迟（三态）+ 联动开关
+
+### 任务级分批延迟
+
+- 数据结构：任务对象新增 `batchDelay`：`null`（跟随全局）/ `{ mode: "on", every, seconds }` / `{ mode: "off" }`。
+- 合并函数：`resolveBatchConfig(globalSettings, override)`（`src/utils/batch/batchGroups.js`），
+  三态语义为「跟随全局 / 用任务值 / 该任务不延迟」，非法值回落到全局。
+- 执行链路：`startBatchInGroups(source, tokenIds, batchOverride)` → `chunkByPlan(tokens, resolveBatchConfig(...))`；
+  `executeScheduledTask` 传 `task.batchDelay`，手动执行不传（沿用全局）。
+- UI：任务弹窗在「选择任务」下方新增「分批延迟设置」——三态单选（跟随全局/自定义/关闭延迟），
+  自定义时显示「每N个号延迟」「延迟秒数」；跟随全局时提示当前全局值。编辑任务自动回填。
+- 兼容：老任务无该字段 → `null` → 行为不变；导出导入 JSON 自带新字段。
+
+### 联动开关
+
+- `runtimeCoordinator` 新增 `linkedEnabled` 与 `setLinkedEnabled()`；关闭时 `canPush()` 恒为允许，
+  但仍记录 `taskRunning` 供界面展示。
+- 批量设置新增「推关联动」：定时任务时暂停推关（默认开）+ 提前量（默认 5 分钟）；
+  `applyPushLinkSettings()` 在读取/保存设置时同步到协调器。
+
+### 验证
+
+单测 201 → **207 项通过**（新增 `resolveBatchConfig` 5 项、联动开关 1 项）；
+ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。

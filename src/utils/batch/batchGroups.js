@@ -124,3 +124,51 @@ export function batchDelayMs(settings = {}) {
   if (!config.enableBatchDelay) return 0;
   return config.batchDelaySec * 1000;
 }
+
+/** 任务级分批延迟策略。 */
+export const BATCH_DELAY_MODE = {
+  INHERIT: "inherit",
+  ON: "on",
+  OFF: "off",
+};
+
+/**
+ * 合并"全局分批配置"与"任务级覆盖"。
+ *
+ * 三态语义：
+ * - `inherit`（或未配置）：完全使用全局设置；
+ * - `on`：使用任务自己的 N/秒数；
+ * - `off`：该任务不插延迟，即使全局开着。
+ *
+ * @param {object} [globalSettings] 全局分批配置。
+ * @param {object|null} [override] 任务级覆盖，形如 `{mode, every, seconds}`。
+ * @returns {object} 可直接用于 chunkByPlan 的配置。
+ */
+export function resolveBatchConfig(globalSettings = {}, override = null) {
+  const base = normalizeBatchConfig(globalSettings);
+  if (!override || typeof override !== "object") return base;
+
+  const mode =
+    override.mode ||
+    (override.enabled === false
+      ? BATCH_DELAY_MODE.OFF
+      : override.enabled === true
+        ? BATCH_DELAY_MODE.ON
+        : BATCH_DELAY_MODE.INHERIT);
+
+  if (mode === BATCH_DELAY_MODE.INHERIT) return base;
+  if (mode === BATCH_DELAY_MODE.OFF)
+    return { ...base, enableBatchDelay: false };
+
+  return {
+    ...base,
+    enableBatchDelay: true,
+    batchDelayEvery: toPositiveInt(override.every, base.batchDelayEvery),
+    batchDelaySec: Math.max(
+      0,
+      Number.isFinite(Number(override.seconds))
+        ? Number(override.seconds)
+        : base.batchDelaySec,
+    ),
+  };
+}

@@ -2124,6 +2124,47 @@
             </div>
           </div>
         </div>
+        <n-divider title-placement="left" style="margin: 16px 0 8px 0"
+          >分批延迟设置</n-divider
+        >
+        <div class="setting-item">
+          <label class="setting-label">延迟策略</label>
+          <n-radio-group v-model:value="taskForm.batchDelayMode" size="small">
+            <n-radio-button value="inherit">跟随全局</n-radio-button>
+            <n-radio-button value="on">自定义</n-radio-button>
+            <n-radio-button value="off">关闭延迟</n-radio-button>
+          </n-radio-group>
+          <div style="font-size: 12px; color: #86909c">
+            跟随全局时使用「设置 → 分批执行设置」中的值（每
+            {{ batchSettings.batchDelayEvery }} 个延迟
+            {{ batchSettings.batchDelaySec }} 秒{{
+              batchSettings.enableBatchDelay ? "" : "，当前全局已关闭"
+            }}）。
+          </div>
+        </div>
+        <div
+          v-if="taskForm.batchDelayMode === 'on'"
+          class="setting-item"
+          style="flex-direction: row; align-items: center; gap: 10px"
+        >
+          <label class="setting-label">每N个号延迟</label>
+          <n-input-number
+            v-model:value="taskForm.batchDelayEvery"
+            :min="1"
+            :max="100"
+            size="small"
+            style="width: 110px"
+          />
+          <label class="setting-label">延迟秒数</label>
+          <n-input-number
+            v-model:value="taskForm.batchDelaySec"
+            :min="0"
+            :max="600"
+            size="small"
+            style="width: 110px"
+          />
+        </div>
+
         <div class="modal-actions" style="margin-top: 20px; text-align: right">
           <n-button @click="showTaskModal = false" style="margin-right: 12px"
             >取消</n-button
@@ -2567,6 +2608,43 @@
                   style="width: 100px"
                 />
               </div>
+            </div>
+            <n-divider title-placement="left" style="margin: 12px 0 8px 0"
+              >推关联动</n-divider
+            >
+            <div class="settings-grid">
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">定时任务时暂停推关</label>
+                <n-switch v-model:value="batchSettings.enablePushPause" />
+              </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">提前量(分钟)</label>
+                <n-input-number
+                  v-model:value="batchSettings.pushPauseLeadMinutes"
+                  :min="0"
+                  :max="60"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+            </div>
+            <div style="font-size: 12px; color: #86909c; margin-top: 4px">
+              关闭后推关不会因定时任务暂停（仅记录状态）；提前量只对"被任务点名的账号"生效。
             </div>
             <n-divider title-placement="left" style="margin: 12px 0 8px 0"
               >系统设置</n-divider
@@ -3196,6 +3274,7 @@ import {
   getTodayStartSec,
   isTodayAvailable,
   pickArenaTargetId,
+  resolveBatchConfig,
   shouldPauseAfter,
   validateCronExpression,
 } from "@/utils/batch";
@@ -3801,6 +3880,9 @@ const batchSettings = reactive({
   enableBatchDelay: true,
   batchDelayEvery: 5,
   batchDelaySec: 30,
+  // 定时任务与推关联动：临近/执行中暂停推关
+  enablePushPause: true,
+  pushPauseLeadMinutes: 5,
   // 页面刷新配置
   enableRefresh: false,
   refreshInterval: 360, // 分钟
@@ -3821,15 +3903,26 @@ const loadBatchSettings = () => {
         ? batchSettings.blackMarketPurchaseList
         : createDefaultBlackMarketPurchaseList(),
     );
+    applyPushLinkSettings();
   } catch (error) {
     console.error("Failed to load batch settings:", error);
   }
+};
+
+/** 把"推关联动"配置同步到协调器。 */
+const applyPushLinkSettings = () => {
+  runtimeCoordinator.setLinkedEnabled(batchSettings.enablePushPause !== false);
+  const lead = Number(batchSettings.pushPauseLeadMinutes);
+  runtimeCoordinator.setPauseLeadMs(
+    Math.max(0, Number.isFinite(lead) ? lead : 5) * 60 * 1000,
+  );
 };
 
 // Save batch settings to localStorage
 const saveBatchSettings = () => {
   try {
     localStorage.setItem("batchSettings", JSON.stringify(batchSettings));
+    applyPushLinkSettings();
     message.success("定时批量任务设置已保存");
     showBatchSettingsModal.value = false;
   } catch (error) {
@@ -3911,6 +4004,10 @@ const taskForm = reactive({
   selectedTasks: [], // Selected task function names
   legionApplyTargetId: null, // Target legion for batchApplyLegion
   enabled: true, // Whether the task is enabled
+  // 分批延迟策略：inherit=跟随全局 / on=自定义 / off=关闭
+  batchDelayMode: "inherit",
+  batchDelayEvery: 5,
+  batchDelaySec: 30,
 });
 
 // 任务分组定义
@@ -4087,6 +4184,9 @@ const saveScheduledTasks = () => {
 const openTaskModal = () => {
   editingTask.value = null;
   Object.assign(taskForm, {
+    batchDelayMode: "inherit",
+    batchDelayEvery: batchSettings.batchDelayEvery,
+    batchDelaySec: batchSettings.batchDelaySec,
     name: "",
     runType: "daily",
     runTime: undefined,
@@ -4128,8 +4228,27 @@ const editTask = (task) => {
     selectedTasks: [],
     legionApplyTargetId: null,
     enabled: true,
+    batchDelayMode: "inherit",
+    batchDelayEvery: batchSettings.batchDelayEvery,
+    batchDelaySec: batchSettings.batchDelaySec,
   });
   Object.assign(taskForm, taskData);
+  // 回填任务级分批延迟（老任务无该字段 -> 跟随全局）
+  const batchDelay = taskData.batchDelay;
+  if (batchDelay && typeof batchDelay === "object") {
+    taskForm.batchDelayMode =
+      batchDelay.mode === "off"
+        ? "off"
+        : batchDelay.mode === "on"
+          ? "on"
+          : "inherit";
+    if (Number.isFinite(Number(batchDelay.every)))
+      taskForm.batchDelayEvery = Number(batchDelay.every);
+    if (Number.isFinite(Number(batchDelay.seconds)))
+      taskForm.batchDelaySec = Number(batchDelay.seconds);
+  } else {
+    taskForm.batchDelayMode = "inherit";
+  }
   taskScheduleSelectedGroupIds.value = [];
   showTaskModal.value = true;
 };
@@ -4238,6 +4357,15 @@ const saveTask = () => {
     selectedTasks: [...taskForm.selectedTasks],
     legionApplyTargetId: Number(taskForm.legionApplyTargetId || 0) || null,
     enabled: taskForm.enabled,
+    // null = 跟随全局；否则为该任务自己的分批延迟设置
+    batchDelay:
+      taskForm.batchDelayMode === "inherit"
+        ? null
+        : {
+            mode: taskForm.batchDelayMode,
+            every: Number(taskForm.batchDelayEvery) || 5,
+            seconds: Number(taskForm.batchDelaySec) || 0,
+          },
   };
 
   const isNew = !editingTask.value;
@@ -5030,7 +5158,11 @@ const executeScheduledTask = async (task) => {
       const taskFunction = getScheduledTask(taskName);
       if (taskName === "startBatch") {
         // 定时触发的日常任务按「分批执行」设置推进，避免一次性拉起全部账号。
-        await startBatchInGroups("scheduled", scheduledTokenIds);
+        await startBatchInGroups(
+          "scheduled",
+          scheduledTokenIds,
+          task.batchDelay || null,
+        );
       } else if (typeof taskFunction === "function") {
         // 非「日常任务」类型同样占用这些账号，执行期间推关必须让路。
         runtimeCoordinator.markTaskStart(task.name, scheduledTokenIds);
@@ -6493,14 +6625,17 @@ const startBatch = async () =>
  * @param {string} [source] manual=用户点击，scheduled=定时任务触发。
  * @returns {Promise<object>} 会话结果。
  */
-const startBatchInGroups = async (source = "manual", tokenIds = null) => {
-  const { groups, config } = chunkByPlan(tokenIds ?? selectedTokens.value, {
-    batchSize: batchSettings.batchSize,
-    groupDelaySec: batchSettings.groupDelaySec,
-    batchDelayEvery: batchSettings.batchDelayEvery,
-    batchDelaySec: batchSettings.batchDelaySec,
-    enableBatchDelay: batchSettings.enableBatchDelay,
-  });
+const startBatchInGroups = async (
+  source = "manual",
+  tokenIds = null,
+  batchOverride = null,
+) => {
+  // 任务级三态覆盖（跟随全局 / 自定义 / 关闭），其余项仍用全局值。
+  const effectiveConfig = resolveBatchConfig(batchSettings, batchOverride);
+  const { groups, config } = chunkByPlan(
+    tokenIds ?? selectedTokens.value,
+    effectiveConfig,
+  );
   if (!groups.length) {
     message.warning("请先选择要执行的账号");
     return { ok: false, reason: "empty" };

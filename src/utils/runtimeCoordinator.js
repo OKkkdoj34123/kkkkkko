@@ -43,6 +43,7 @@ export function createRuntimeCoordinator(options = {}) {
   let taskRunning = null; // { name, startedAt, tokenIds }
   let taskWaiting = null; // { name, since } —— 排队/等待中，不阻塞推关
   let pushSessions = 0; // 正在推关的账号数量
+  let linkedEnabled = true; // 定时任务与推关是否联动（关闭后推关永不让路）
   let lastSnapshotKey = "";
 
   const nearestTime = () => {
@@ -96,7 +97,8 @@ export function createRuntimeCoordinator(options = {}) {
       scheduledScopes: scheduledScopes.length,
       pushActive: pushSessions > 0,
       pauseLeadMs,
-      paused: taskBlocked || windowBlocked,
+      linkedEnabled,
+      paused: linkedEnabled && (taskBlocked || windowBlocked),
       window: taskBlocked
         ? RUNTIME_WINDOW.TASK
         : windowBlocked
@@ -124,6 +126,20 @@ export function createRuntimeCoordinator(options = {}) {
   return {
     get pauseLeadMs() {
       return pauseLeadMs;
+    },
+
+    /** 是否启用"定时任务 ↔ 推关"联动（默认开）。 */
+    get linkedEnabled() {
+      return linkedEnabled;
+    },
+
+    /**
+     * 开关联动：关闭后推关不会因定时任务暂停（仅记录状态）。
+     * @param {boolean} value 是否启用。
+     */
+    setLinkedEnabled(value) {
+      linkedEnabled = Boolean(value);
+      emitIfChanged();
     },
 
     setPauseLeadMs(value) {
@@ -220,6 +236,13 @@ export function createRuntimeCoordinator(options = {}) {
         now = tokenId;
         tokenId = undefined;
       }
+      if (!linkedEnabled)
+        return {
+          allowed: true,
+          reason: "",
+          window: pushSessions > 0 ? RUNTIME_WINDOW.PUSH : RUNTIME_WINDOW.IDLE,
+          remainingMs: snapshot(now).remainingMs,
+        };
       if (taskRunning) {
         // 执行期同样按账号范围判定：任务只管 A 时，B 可以继续推。
         const scoped = taskRunning.tokenIds;

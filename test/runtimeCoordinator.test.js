@@ -138,3 +138,18 @@ test("a running global task still blocks every account", () => {
   assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
   assert.equal(coordinator.snapshot(NOW).taskRunning.tokenIds, null);
 });
+
+test("the linkage switch can let pushing ignore scheduled tasks", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.setScheduledScopes([{ at: NOW + 60_000, tokenIds: ["acc-1"] }]);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+
+  coordinator.setLinkedEnabled(false);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
+  coordinator.markTaskStart("日常任务", ["acc-1"]);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
+  assert.equal(coordinator.snapshot(NOW).taskRunning.name, "日常任务");
+
+  coordinator.setLinkedEnabled(true);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+});
