@@ -179,7 +179,9 @@ const my_routes = [
 ];
 
 const router = createRouter({
-  history: createWebHistory(),
+  // 必须跟随构建时的 base：GitHub Pages 部署在 /<repo>/ 子路径下，
+  // 若固定为 "/"，访问 /kkkkkko/ 时路由会匹配不到而落到 NotFound。
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes: my_routes,
   scrollBehavior(to, from, savedPosition) {
     if (savedPosition) {
