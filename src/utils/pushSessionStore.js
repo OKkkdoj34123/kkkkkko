@@ -56,6 +56,19 @@ export function loadPushSession({
 }
 
 /**
+ * 读取原始快照（不判断有效期），用于提示"会话已过期"。
+ * @returns {{tokens: Array<{id: string, name: string}>, savedAt: number}|null} 原始快照。
+ */
+export function readPushSessionRaw() {
+  const data = readJson(SESSION_KEY);
+  if (!data || !Array.isArray(data.tokens)) return null;
+  return {
+    tokens: data.tokens.filter((item) => item && item.id),
+    savedAt: Number(data.savedAt || 0),
+  };
+}
+
+/**
  * 写入快照。
  * @param {object} payload 快照内容。
  * @param {Array<{id: string, name?: string}>} payload.tokens 正在推关的账号。

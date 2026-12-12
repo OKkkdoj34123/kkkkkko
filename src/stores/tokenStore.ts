@@ -223,9 +223,11 @@ export const useTokenStore = defineStore("tokens", () => {
   const addToken = (tokenData: TokenData) => {
     // 稳定身份：未显式给 id 时按 Token 内容做指纹，重复导入仍命中同一条记录。
     const id = tokenData.id || createTokenId(tokenData.token);
+    // 名称为空时回退为 id，避免日志里出现 "undefined: ..."
+    const safeName = String(tokenData.name || "").trim() || id;
     const candidate = {
       id,
-      name: tokenData.name,
+      name: safeName,
       token: tokenData.token, // 保存原始Base64 token
       wsUrl: tokenData.wsUrl || null, // 可选的自定义WebSocket URL
       server: tokenData.server || "",

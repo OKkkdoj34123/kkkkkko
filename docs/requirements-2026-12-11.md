@@ -250,3 +250,25 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - ESLint 0/0、Prettier 通过。
 - 默认与 `--base=/kkkkkko/` 两种构建成功；`typed-router.d.ts` 已生成 `/BattleConsole`。
 - dev server 编译 `BattleConsole.vue`、`BattleConsoleContent.vue`、状态条、布局均 200。
+
+## 第七轮：已知缺陷修复（B1–B8）
+
+| 编号 | 原因 | 修改 | 位置 |
+| --- | --- | --- | --- |
+| B1 | 定时任务用 `HH:mm` 全等匹配，后台节流/休眠跨过整分钟即永久漏跑 | 改为「计划时刻 + 5 分钟窗 + 按计划分钟去重」，跨零点回看前一天；cron 回溯 5 分钟找命中分钟 | 新增 `src/utils/scheduleDue.js`；`useSchedulerHost.js` |
+| B2 | 只有推关有跨标签锁，两个标签可同时跑批量 | 新增 `batchLeaderLock`；批量会话开始抢锁、结束释放；非日常定时任务若发现别的标签页在跑批量则跳过 | `crossTabLead.js`、`BatchDailyTasks.vue` |
+| B3 | 任务可重名、名称不去空格、`refreshInterval=0`、账号名可空 | 保存时 trim + 重名校验；设置保存统一 clamp（并发数/分批/提前量/刷新间隔）；账号名为空回退为 id | `BatchDailyTasks.vue`、`tokenStore.ts` |
+| B4 | `localStorage` 写入失败与 JSON 损坏被静默吞掉 | 新增 `safeStorage`（读/写/解析失败回调），任务与设置损坏时备份原文并提示 | 新增 `src/utils/safeStorage.js`；两处加载/保存 |
+| B5 | 删除定时任务无确认 | 加确认对话框（`useDialog`），确认后才删除 | `BatchDailyTasks.vue` |
+| B6 | 定时任务"提前返回"被队列当成功；单个账号异常会中断整批 | 执行体返回 `{status: skipped/failed/done}`，队列分别记 skipped/error；并发改用 `allSettled` | `serialQueue.js`、`BatchDailyTasks.vue` |
+| B7 | 推关会话 30 分钟静默过期 | 过期时写一条明确日志（最后记录时间 + 需手动开始） | `pushSessionStore.js`（`readPushSessionRaw`）、`PushingLevels.vue` |
+| B8 | 熔断后界面看起来像掉线 | 新增 `stoppedReason`，账号 tag 变红显示"已停止"（title 为原因），作战台顶部展示整体原因 | `runtimeStateCore.js`、`PushingLevels.vue`、`BattleConsoleContent.vue` |
+
+### 边界验证
+
+- 到点窗口：准点、窗口内、超窗、跨零点、禁用、非法时间、cron 回溯（`scheduleDue.test.js` 8 例）。
+- 队列：skipped 不计 done、failed 记 error（`serialQueue.test.js`）。
+- 存储：读写失败、解析损坏、损坏备份、handler 抛错不影响调用方（`safeStorage.test.js` 6 例）。
+- 跨页锁：他人持有/过期抢占/自持不算他人（`crossTabLead.test.js` 5 例）。
+
+全量单测 **230 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功。

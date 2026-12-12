@@ -84,6 +84,11 @@ function fixture({
         tokenId,
         owner,
       ),
+    batchLeaderLock: {
+      acquire: () => true,
+      release: () => {},
+      isLeader: () => true,
+    },
     runtimeCoordinator: {
       snapshot: () => ({ taskRunning: null }),
       markTaskStart() {},

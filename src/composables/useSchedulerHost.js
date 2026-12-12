@@ -14,9 +14,10 @@ import { reportBatchState } from "@/stores/runtimeState";
 import {
   calculateNextExecutionTime,
   matchesCronExpression,
-  validateCronExpression,
 } from "@/utils/batch";
 import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
+import { readJson, writeJson } from "@/utils/safeStorage";
+import { executionKey, resolveDueAt } from "@/utils/scheduleDue";
 
 const TICK_MS = 10_000;
 const TASKS_KEY = "scheduledTasks";
@@ -36,13 +37,20 @@ let timer = null;
 let executor = null;
 let warnedNoExecutor = false;
 
+let warnedCorruptTasks = false;
+
 const readTasks = () => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(TASKS_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
+  const { value, corrupt } = readJson(TASKS_KEY, []);
+  if (corrupt) {
+    if (!warnedCorruptTasks) {
+      warnedCorruptTasks = true;
+      console.error(
+        "[scheduler] scheduledTasks 解析失败，已跳过本次调度；原始数据保留在 localStorage 中。",
+      );
+    }
     return [];
   }
+  return Array.isArray(value) ? value : [];
 };
 
 const readPending = () => {
@@ -55,11 +63,8 @@ const readPending = () => {
 };
 
 const writePending = (list) => {
-  try {
-    localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-PENDING_MAX)));
-  } catch {
-    // 存储不可用时只影响补执行能力。
-  }
+  // 写入失败只影响补执行能力，不阻塞调度
+  writeJson(PENDING_KEY, list.slice(-PENDING_MAX));
 };
 
 /** 记录一次"到点了但没人执行"。 */
@@ -84,30 +89,6 @@ const rememberPending = (task, dueAt) => {
   }
 };
 
-/** 计算去重键（必须与页面原有格式保持一致，避免历史记录失效）。 */
-const executionKey = (task, now) => {
-  const month = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const day = String(now.getDate()).padStart(2, "0");
-  const hour = String(now.getHours()).padStart(2, "0");
-  const minute = String(now.getMinutes()).padStart(2, "0");
-  return `${task.id}_${month}_${day}_${hour}_${minute}`;
-};
-
-/** 判断任务此刻是否到点。 */
-const isDue = (task, now) => {
-  if (task.runType === "cron") {
-    if (!task.cronExpression) return false;
-    if (!validateCronExpression(task.cronExpression).valid) return false;
-    return matchesCronExpression(task.cronExpression, now);
-  }
-  const nowTime = now.toLocaleTimeString("zh-CN", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return nowTime === task.runTime;
-};
-
 /**
  * 把"下次执行时刻 + 涉及账号"同步给推关协调器。
  * 由宿主统一发布，任何页面（哪怕没打开批量页）都能拿到窗口。
@@ -117,14 +98,11 @@ const isDue = (task, now) => {
 const publishScopes = (tasks) => {
   const scopes = tasks
     .filter((task) => task.enabled && task.id)
-    .map((task) => {
-      const next = calculateNextExecutionTime(task);
-      return {
-        at: Number(next),
-        name: task.name,
-        tokenIds: task.connectedTokens || task.selectedTokens || [],
-      };
-    })
+    .map((task) => ({
+      at: Number(calculateNextExecutionTime(task)),
+      name: task.name,
+      tokenIds: task.connectedTokens || task.selectedTokens || [],
+    }))
     .filter((scope) => Number.isFinite(scope.at) && scope.at > 0);
   runtimeCoordinator.setScheduledScopes(scopes);
 };
@@ -145,16 +123,24 @@ const tick = () => {
       id: task.id,
       name: task.name,
       enabled: Boolean(task.enabled),
-      nextAt: task.enabled ? Number(calculateNextExecutionTime(task)) || null : null,
+      nextAt: task.enabled
+        ? Number(calculateNextExecutionTime(task)) || null
+        : null,
       taskCount: (task.selectedTasks || []).length,
       tokenCount: (task.connectedTokens || task.selectedTokens || []).length,
     })),
   });
   for (const task of tasks) {
     if (!task.enabled || !task.id) continue;
-    if (!isDue(task, now)) continue;
 
-    const key = executionKey(task, now);
+    // 时间窗判定：tick 跨过整分钟、标签被节流、机器休眠后都能补跑一次。
+    const dueAt = resolveDueAt(task, now, {
+      cronMatcher: matchesCronExpression,
+    });
+    if (!dueAt) continue;
+
+    // 去重键按"计划分钟"生成，补跑与准点共用同一个键。
+    const key = executionKey(task, dueAt);
     const storageKey = `lastTaskExecution_${task.id}`;
     if (localStorage.getItem(storageKey) === key) continue;
     localStorage.setItem(storageKey, key);
@@ -166,12 +152,12 @@ const tick = () => {
 
     if (executor) {
       try {
-        executor(task);
+        executor(task, { scheduledAt: dueAt.getTime() });
       } catch (error) {
         console.error("[scheduler] 执行器调用失败:", error);
       }
     } else {
-      rememberPending(task, now.getTime());
+      rememberPending(task, dueAt.getTime());
     }
   }
 };

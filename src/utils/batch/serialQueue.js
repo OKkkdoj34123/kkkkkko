@@ -113,13 +113,29 @@ export function createSerialQueue(options = {}) {
         current = item;
         emit("start", item, `开始执行「${item.name}」`);
         try {
-          await item.run();
-          item.status = QUEUE_ITEM_STATUS.DONE;
-          emit(
-            "done",
-            item,
-            `「${item.name}」执行完成（耗时 ${Math.round((Date.now() - item.startedAt) / 1000)}s）`,
-          );
+          const result = await item.run();
+          if (result && result.status === "skipped") {
+            item.status = QUEUE_ITEM_STATUS.SKIPPED;
+            emit(
+              "skipped",
+              item,
+              `「${item.name}」未执行：${result.reason || "条件不满足"}`,
+            );
+          } else if (result && result.status === "failed") {
+            item.status = QUEUE_ITEM_STATUS.FAILED;
+            emit(
+              "error",
+              item,
+              `「${item.name}」执行失败：${result.reason || "未知原因"}`,
+            );
+          } else {
+            item.status = QUEUE_ITEM_STATUS.DONE;
+            emit(
+              "done",
+              item,
+              `「${item.name}」执行完成（耗时 ${Math.round((Date.now() - item.startedAt) / 1000)}s）`,
+            );
+          }
         } catch (error) {
           item.status = QUEUE_ITEM_STATUS.FAILED;
           emit(

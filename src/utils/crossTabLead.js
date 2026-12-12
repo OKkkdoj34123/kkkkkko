@@ -60,6 +60,9 @@ export function createLeaderLock(name, options = {}) {
   };
 
   return {
+    /** 是否有"别的标签页"正持有（本页持有时为 false）。 */
+    isHeldByOther,
+
     /** 当前是否由本标签页持有。 */
     isLeader() {
       const current = read();
@@ -101,3 +104,6 @@ export function createLeaderLock(name, options = {}) {
 
 /** 推关互斥锁：同一时刻只允许一个标签页推关。 */
 export const pushLeaderLock = createLeaderLock("push");
+
+/** 批量任务互斥锁：避免两个标签页同时操作同一批账号。 */
+export const batchLeaderLock = createLeaderLock("batch");

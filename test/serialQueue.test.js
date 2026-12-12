@@ -126,3 +126,17 @@ test("stop prevents further execution until resume", async () => {
   await queue.whenIdle();
   assert.equal(ran, true);
 });
+
+test("a task reporting skipped is not counted as done", async () => {
+  const events = [];
+  const queue = createSerialQueue({
+    onEvent: (event) => events.push(event.type),
+  });
+  queue.enqueue({
+    key: "A",
+    name: "A",
+    run: async () => ({ status: "skipped", reason: "没有可用账号" }),
+  });
+  await queue.whenIdle();
+  assert.deepEqual(events, ["enqueue", "start", "skipped"]);
+});

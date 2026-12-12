@@ -3219,7 +3219,7 @@
 <script setup>
 import { Settings } from "@vicons/ionicons5";
 
-import { useMessage } from "naive-ui";
+import { useDialog, useMessage } from "naive-ui";
 // Import required dependencies
 import {
   computed,
@@ -3294,11 +3294,13 @@ import {
   releaseConnectionToken,
   retainConnection,
 } from "@/utils/connectionLifecycle";
+import { batchLeaderLock } from "@/utils/crossTabLead";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
-import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 
+import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
 import { isSameGameValue } from "@/utils/gameValue.js";
 import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
+import { backupCorrupt, readJson, writeJson } from "@/utils/safeStorage";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
 
@@ -3306,6 +3308,7 @@ defineOptions({ name: "BatchDailyTasks" });
 // Initialize token store, message service, and task runner
 const tokenStore = useTokenStore();
 const message = useMessage();
+const dialog = useDialog();
 const weirdTowerMaxClimb = ref(DEFAULT_WEIRD_TOWER_MAX_CLIMB);
 
 // 排序配置（从localStorage读取，与TokenImport共享）
@@ -3373,7 +3376,7 @@ const toggleSort = (field) => {
   }
 
   // 保存排序设置到localStorage
-  localStorage.setItem("tokenSortConfig", JSON.stringify(sortConfig.value));
+  writeJson("tokenSortConfig", sortConfig.value);
 };
 
 // 获取排序图标
@@ -3896,10 +3899,17 @@ const batchSettings = reactive({
 // Load batch settings from localStorage
 const loadBatchSettings = () => {
   try {
-    const saved = localStorage.getItem("batchSettings");
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      Object.assign(batchSettings, parsed);
+    const { value, corrupt } = readJson("batchSettings", null);
+    if (corrupt) {
+      const backupKey = backupCorrupt("batchSettings");
+      message.error(
+        backupKey
+          ? `批量设置已损坏，原始数据备份在 ${backupKey}，已使用默认值`
+          : "批量设置已损坏，已使用默认值",
+      );
+    }
+    if (value && typeof value === "object") {
+      Object.assign(batchSettings, value);
     }
     batchSettings.cdkCodes = batchSettings.cdkCodes || "";
     batchSettings.cdkPlatformType = batchSettings.cdkPlatformType || "h5";
@@ -3971,7 +3981,28 @@ const applyPushLinkSettings = () => {
 // Save batch settings to localStorage
 const saveBatchSettings = () => {
   try {
-    localStorage.setItem("batchSettings", JSON.stringify(batchSettings));
+    // 边界修正：避免 0 值造成"提前量为 0 必然撞车""刷新间隔为 0 立即刷新"等异常
+    batchSettings.refreshInterval = Math.min(
+      1440,
+      Math.max(0, Number(batchSettings.refreshInterval) || 0),
+    );
+    if (batchSettings.enableRefresh && batchSettings.refreshInterval < 1)
+      batchSettings.refreshInterval = 360;
+    batchSettings.pushPauseLeadMinutes = Math.min(
+      60,
+      Math.max(0, Number(batchSettings.pushPauseLeadMinutes) || 0),
+    );
+    batchSettings.batchSize = Math.max(1, Number(batchSettings.batchSize) || 1);
+    batchSettings.maxActive = Math.max(1, Number(batchSettings.maxActive) || 1);
+    batchSettings.globalMaxConnections = Math.max(
+      batchSettings.maxActive,
+      Number(batchSettings.globalMaxConnections) || 6,
+    );
+    const settingsOk = writeJson("batchSettings", batchSettings);
+    if (!settingsOk)
+      message.error(
+        "设置保存失败（浏览器存储不可用或已满），本次修改可能不会生效",
+      );
     applyPushLinkSettings();
     message.success("定时批量任务设置已保存");
     showBatchSettingsModal.value = false;
@@ -4028,7 +4059,11 @@ const scheduledQueue = createSerialQueue({
     // 入队后只是"等待中"：手动批量还在跑时不该冻结推关，真正开始执行才阻塞。
     if (event.type === "start")
       runtimeCoordinator.markTaskWaiting(event.item?.name);
-    if (event.type === "done" || event.type === "error")
+    if (
+      event.type === "done" ||
+      event.type === "error" ||
+      event.type === "skipped"
+    )
       runtimeCoordinator.markTaskEnd();
     if (event.type === "duplicate")
       addLog(
@@ -4200,34 +4235,27 @@ const manualExecuteTask = async (task) => {
 
 // Load scheduled tasks from localStorage
 const loadScheduledTasks = () => {
-  try {
-    const saved = localStorage.getItem("scheduledTasks");
-
-    if (saved) {
-      const parsed = JSON.parse(saved);
-
-      // Ensure we have an array
-      scheduledTasks.value = Array.isArray(parsed) ? parsed : [];
-    } else {
-      scheduledTasks.value = [];
-    }
-  } catch (error) {
-    console.error("Failed to load scheduled tasks:", error);
+  const { value, corrupt } = readJson("scheduledTasks", []);
+  if (corrupt) {
+    // 配置损坏时保留原始串，避免用户数据直接消失
+    const backupKey = backupCorrupt("scheduledTasks");
     scheduledTasks.value = [];
+    message.error(
+      backupKey
+        ? `定时任务配置已损坏，原始数据已备份到 ${backupKey}，请重新配置`
+        : "定时任务配置已损坏，请重新配置",
+    );
+    return;
   }
+  scheduledTasks.value = Array.isArray(value) ? value : [];
 };
 
 // Save scheduled tasks to localStorage
 const saveScheduledTasks = () => {
-  try {
-    const dataToSave = JSON.stringify(scheduledTasks.value);
-
-    localStorage.setItem("scheduledTasks", dataToSave);
-    // Verify save was successful
-    localStorage.getItem("scheduledTasks");
-  } catch (error) {
-    console.error("Failed to save scheduled tasks:", error);
-  }
+  const ok = writeJson("scheduledTasks", scheduledTasks.value);
+  if (!ok)
+    message.error("定时任务保存失败（浏览器存储不可用或已满），请清理后重试");
+  return ok;
 };
 
 // Open task modal for adding new task
@@ -4337,8 +4365,17 @@ const parseCronExpression = (expression) => {
 
 // Save task (create or update)
 const saveTask = () => {
-  if (!taskForm.name) {
+  const taskName = String(taskForm.name || "").trim();
+  if (!taskName) {
     message.warning("请输入任务名称");
+    return;
+  }
+  // 重名会导致日志与队列无法区分，这里直接拦下
+  const duplicated = scheduledTasks.value.some(
+    (task) => task.id !== editingTask.value?.id && task.name === taskName,
+  );
+  if (duplicated) {
+    message.warning(`已存在同名任务「${taskName}」，请换一个名称`);
     return;
   }
 
@@ -4392,7 +4429,7 @@ const saveTask = () => {
 
   const taskData = {
     id: editingTask.value?.id || `task_${Date.now()}`,
-    name: taskForm.name,
+    name: taskName,
     runType: taskForm.runType,
     runTime: formattedRunTime,
     cronExpression: taskForm.runType === "cron" ? taskForm.cronExpression : "",
@@ -4448,6 +4485,21 @@ const saveTask = () => {
 
 // Delete task
 const deleteTask = (taskId) => {
+  const task = scheduledTasks.value.find((t) => t.id === taskId);
+  if (!task) return;
+  dialog.warning({
+    title: "删除定时任务",
+    content: `确定删除「${task.name}」吗？该任务配置将无法恢复。`,
+    positiveText: "删除",
+    negativeText: "取消",
+    onPositiveClick: () => {
+      removeTaskById(taskId);
+    },
+  });
+};
+
+/** 真正执行删除（确认后调用）。 */
+const removeTaskById = (taskId) => {
   const task = scheduledTasks.value.find((t) => t.id === taskId);
   if (task) {
     scheduledTasks.value = scheduledTasks.value.filter((t) => t.id !== taskId);
@@ -5085,7 +5137,7 @@ const executeScheduledTask = async (task) => {
         `=== 定时任务 ${task.name} 依赖验证失败，取消执行 ===`,
         "error",
       );
-      return;
+      return { status: "skipped", reason: "依赖验证失败" };
     }
 
     // Filter out tokens that don't exist in current tokens.value
@@ -5142,11 +5194,20 @@ const executeScheduledTask = async (task) => {
         `=== 定时任务 ${task.name} 没有可用的Token，取消执行 ===`,
         "error",
       );
-      return;
+      return { status: "skipped", reason: "没有可用账号" };
     }
 
     // 日常任务用显式账号列表执行，避免改动全局选择；其余任务函数仍读取 selectedTokens。
     const scheduledTokenIds = [...availableTokens];
+
+    // 另一个标签页正在执行批量任务时，非日常任务也要让路（共享同一批账号）。
+    if (batchLeaderLock.isHeldByOther()) {
+      scheduleLog(
+        `=== 定时任务 ${task.name} 跳过：另一个标签页正在执行批量任务 ===`,
+        "warning",
+      );
+      return { status: "skipped", reason: "另一个标签页正在执行批量任务" };
+    }
 
     // Task types share account connections and run state; account-level concurrency stays inside each task.
     for (const taskName of task.selectedTasks) {
@@ -5242,12 +5303,14 @@ const executeScheduledTask = async (task) => {
     }
 
     scheduleLog(`=== 定时任务执行完成: ${task.name} ===`, "success");
+    return { status: "done" };
   } catch (error) {
     scheduleLog(`=== 定时任务执行失败: ${error.message} ===`, "error");
     console.error(
       `[${new Date().toISOString()}] Error executing scheduled task ${task.name}:`,
       error,
     );
+    return { status: "failed", reason: error?.message || String(error) };
   }
 };
 
@@ -6580,6 +6643,17 @@ const runBatchSession = async ({
     return { ok: false, reason: "empty" };
   }
 
+  // 跨标签页互斥：两个窗口同时操作同一批账号会重复请求、互相刷新 token。
+  if (!batchLeaderLock.acquire()) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message:
+        "另一个标签页正在执行批量任务，本次已跳过（同一时间只允许一个页面操作账号）",
+      type: "warning",
+    });
+    return { ok: false, reason: "other-tab" };
+  }
+
   isRunning.value = true;
   shouldStop.value = false;
   if (source === "scheduled")
@@ -6616,7 +6690,7 @@ const runBatchSession = async ({
           tokenStatus.value[id] = "waiting";
         });
         // 每完成 N 个账号插入一次"分批延迟"（按累计数判定，与批次边界无关）。
-        await Promise.all(
+        const settled = await Promise.allSettled(
           group.items.map((id) =>
             runDailyForToken(id).then(async (status) => {
               completedCount += 1;
@@ -6637,17 +6711,37 @@ const runBatchSession = async ({
             }),
           ),
         );
+        // 单个账号异常不应中断整批：这里只记录，继续下一批。
+        settled.forEach((item) => {
+          if (item.status === "rejected")
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `账号执行异常：${item.reason?.message || item.reason}`,
+              type: "error",
+            });
+        });
       }
     } else {
       ids.forEach((id) => {
         tokenStatus.value[id] = "waiting";
       });
       // 连接队列限制并发，这里可以一次性发起。
-      await Promise.all(ids.map((id) => runDailyForToken(id)));
+      const settled = await Promise.allSettled(
+        ids.map((id) => runDailyForToken(id)),
+      );
+      settled.forEach((item) => {
+        if (item.status === "rejected")
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `账号执行异常：${item.reason?.message || item.reason}`,
+            type: "error",
+          });
+      });
     }
   } finally {
     isRunning.value = false;
     currentRunningTokenId.value = null;
+    batchLeaderLock.release();
   }
 
   const targetIds = groups ? groups.flatMap((group) => group.items) : ids;

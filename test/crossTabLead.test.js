@@ -54,3 +54,16 @@ test("release only removes the lease owned by this tab", () => {
   lock.release();
   assert.equal(store.has(KEY), false);
 });
+
+test("isHeldByOther reports a foreign lease without acquiring", () => {
+  store.clear();
+  const lock = createLeaderLock("test-lock", { ttlMs: 5000, renewMs: 60000 });
+  assert.equal(lock.isHeldByOther(), false);
+  foreignLease(0);
+  assert.equal(lock.isHeldByOther(), true);
+  assert.equal(lock.isLeader(), false);
+  store.clear();
+  lock.acquire();
+  assert.equal(lock.isHeldByOther(), false, "自己持有不算他人");
+  lock.release();
+});

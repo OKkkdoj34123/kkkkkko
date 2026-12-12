@@ -5,7 +5,10 @@
       <n-statistic label="暂停账号" :value="pushRuntime.pausedCount" />
       <n-statistic label="日常执行中" :value="batchRuntime.isRunning ? 1 : 0" />
       <n-statistic label="排队任务" :value="batchRuntime.queue.length" />
-      <n-statistic label="连接占用" :value="`${budget.total}/${budget.globalMax}`" />
+      <n-statistic
+        label="连接占用"
+        :value="`${budget.total}/${budget.globalMax}`"
+      />
     </div>
 
     <n-alert
@@ -15,6 +18,14 @@
       style="margin-bottom: 12px"
     >
       {{ pushRuntime.pauseReason }}
+    </n-alert>
+    <n-alert
+      v-if="pushRuntime.stoppedReason"
+      type="error"
+      :bordered="false"
+      style="margin-bottom: 12px"
+    >
+      推关已因异常停止：{{ pushRuntime.stoppedReason }}
     </n-alert>
 
     <div class="bc-columns">
@@ -27,24 +38,44 @@
           <div v-if="!pushRuntime.tokens.length" class="bc-empty">
             当前没有正在推关的账号
           </div>
-          <div v-for="token in pushRuntime.tokens" :key="token.id" class="bc-row">
-            <span class="bc-name" :title="token.name">{{ token.name || token.id }}</span>
+          <div
+            v-for="token in pushRuntime.tokens"
+            :key="token.id"
+            class="bc-row"
+          >
+            <span class="bc-name" :title="token.name">{{
+              token.name || token.id
+            }}</span>
             <span class="bc-meta">Lv.{{ token.level }}</span>
             <span class="bc-meta">{{ token.wins }}胜{{ token.losses }}败</span>
             <n-tag
               size="tiny"
-              :type="token.paused ? 'warning' : 'success'"
+              :type="
+                token.stoppedReason
+                  ? 'error'
+                  : token.paused
+                    ? 'warning'
+                    : 'success'
+              "
               :bordered="false"
+              :title="token.stoppedReason || ''"
             >
               {{
-                token.paused
-                  ? "暂停"
-                  : token.countdown > 0
-                    ? `${token.countdown}s`
-                    : "进行中"
+                token.stoppedReason
+                  ? "已停止"
+                  : token.paused
+                    ? "暂停"
+                    : token.countdown > 0
+                      ? `${token.countdown}s`
+                      : "进行中"
               }}
             </n-tag>
-            <n-button size="tiny" quaternary type="error" @click="stopToken(token.id)">
+            <n-button
+              size="tiny"
+              quaternary
+              type="error"
+              @click="stopToken(token.id)"
+            >
               停止
             </n-button>
           </div>
@@ -64,7 +95,9 @@
       <section class="bc-panel">
         <header class="bc-panel-title">
           <span>定时任务</span>
-          <n-button size="tiny" quaternary @click="goBatch">打开批量页</n-button>
+          <n-button size="tiny" quaternary @click="goBatch"
+            >打开批量页</n-button
+          >
         </header>
         <n-scrollbar style="max-height: 340px">
           <div v-if="!batchRuntime.tasks.length" class="bc-empty">
@@ -72,7 +105,9 @@
           </div>
           <div v-for="task in batchRuntime.tasks" :key="task.id" class="bc-row">
             <span class="bc-name" :title="task.name">{{ task.name }}</span>
-            <span class="bc-meta">{{ task.enabled ? nextRunText(task) : "已禁用" }}</span>
+            <span class="bc-meta">{{
+              task.enabled ? nextRunText(task) : "已禁用"
+            }}</span>
             <span class="bc-meta">{{ task.tokenCount }}号</span>
             <n-button
               size="tiny"
@@ -128,7 +163,8 @@
         <span class="bc-log-time">{{ formatTime(entry.ts) }}</span>
         <span class="bc-log-cat">{{ categoryLabel(entry.category) }}</span>
         <span class="bc-log-msg"
-          >{{ entry.tokenName ? `${entry.tokenName}: ` : "" }}{{ entry.message }}</span
+          >{{ entry.tokenName ? `${entry.tokenName}: ` : ""
+          }}{{ entry.message }}</span
         >
       </div>
       <div v-if="!visibleLogs.length" class="bc-empty">暂无日志</div>
@@ -194,8 +230,10 @@ const nextRunText = (task) => {
 };
 
 const stopAllPush = () => sendRuntimeCommand("push", "stopAll");
-const stopToken = (tokenId) => sendRuntimeCommand("push", "stopToken", { tokenId });
-const runTask = (task) => sendRuntimeCommand("batch", "runTask", { taskId: task.id });
+const stopToken = (tokenId) =>
+  sendRuntimeCommand("push", "stopToken", { tokenId });
+const runTask = (task) =>
+  sendRuntimeCommand("batch", "runTask", { taskId: task.id });
 const stopBatch = () => sendRuntimeCommand("batch", "stopBatch");
 
 const goPush = () => router.push("/admin/PushingLevels");

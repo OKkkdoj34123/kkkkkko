@@ -316,6 +316,7 @@ import {
   clearPushSession,
   loadPushSession,
   loadPushSettings,
+  readPushSessionRaw,
   savePushSession,
   savePushSettings,
 } from "@/utils/pushSessionStore";
@@ -649,6 +650,7 @@ function initState(tokenId, tokenName) {
       maxNoBattleData: 10,
     }),
     paused: false, // 因临近定时任务而暂停推关
+    stoppedReason: "", // 熔断/异常终止原因，用于界面留痕
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -719,6 +721,8 @@ function publishPushRuntime() {
     pauseReason: paused.length
       ? runtimeCoordinator.canPush(paused[0].tokenId).reason || "已暂停推关"
       : "",
+    stoppedReason:
+      states.find((state) => state.stoppedReason)?.stoppedReason || "",
     leader: pushLeaderLock.isLeader(),
     tokens: states.map((state) => ({
       id: state.tokenId,
@@ -729,6 +733,7 @@ function publishPushRuntime() {
       retries: state.retries,
       countdown: state.countdown,
       paused: Boolean(state.paused),
+      stoppedReason: state.stoppedReason || "",
     })),
   });
 }
@@ -1184,6 +1189,8 @@ async function waitForPushWindow(state, tokenId, tokenName) {
 function applyCircuitDecision(state, decision, tokenId, tokenName) {
   if (!decision?.stop) return;
   state.stopFlag = true;
+  // 留痕：卡片和作战台会显示"已熔断 + 原因"，避免看起来像掉线
+  state.stoppedReason = decision.message;
   addLog(tokenId, tokenName, decision.message, "error");
 }
 
@@ -1757,7 +1764,22 @@ onMounted(() => {
 
   // 恢复未结束的推关会话（任务期间刷新/关页后续推）
   const session = loadPushSession();
-  if (!session) return;
+  if (!session) {
+    // 有快照但已过期：明确告知，避免用户以为还在推
+    const stale = readPushSessionRaw();
+    if (stale?.tokens?.length) {
+      const minutes = Math.max(
+        1,
+        Math.round((Date.now() - stale.savedAt) / 60000),
+      );
+      pushGlobalLog({
+        category: LOG_CATEGORY.PUSH,
+        level: "warning",
+        message: `上次推关会话已过期（最后记录于 ${minutes} 分钟前），未自动恢复；如需继续请手动开始`,
+      });
+    }
+    return;
+  }
   const resumable = session.tokens
     .map((item) => item.id)
     .filter((tokenId) => Boolean(getToken(tokenId)));
