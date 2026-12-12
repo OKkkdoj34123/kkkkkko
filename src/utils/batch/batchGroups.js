@@ -53,7 +53,10 @@ export function normalizeBatchConfig(settings = {}) {
 }
 
 /**
- * 计算分批计划。
+ * 计算分批计划（只负责"切批"与组间延迟）。
+ * "每 N 个号延迟"不再放在批边界上判定——批次起点是 batchSize 的倍数，
+ * 当 N 与 batchSize 不整除时永远不会命中（例如 10/批 + 每 4 个，永远不会触发）。
+ * 该延迟改由 `shouldPauseAfter()` 按累计完成数滚动判定。
  * @param {number} total 账号总数。
  * @param {object} [settings] 分批配置。
  * @returns {{ batches: Array<{index: number, start: number, end: number, delayBeforeMs: number}>, config: object, totalDelayMs: number }} 每批的范围、开始前延迟与总延迟。
@@ -70,18 +73,7 @@ export function planBatches(total, settings = {}) {
     start += config.batchSize, index++
   ) {
     const end = Math.min(count, start + config.batchSize);
-    let delayBeforeMs = 0;
-
-    if (index > 0) {
-      delayBeforeMs = config.groupDelaySec * 1000;
-      if (
-        config.enableBatchDelay &&
-        start > 0 &&
-        start % config.batchDelayEvery === 0
-      )
-        delayBeforeMs += config.batchDelaySec * 1000;
-    }
-
+    const delayBeforeMs = index > 0 ? config.groupDelaySec * 1000 : 0;
     totalDelayMs += delayBeforeMs;
     batches.push({ index, start, end, delayBeforeMs });
   }
@@ -106,4 +98,29 @@ export function chunkByPlan(items, settings = {}) {
       items: list.slice(batch.start, batch.end),
     })),
   };
+}
+
+/**
+ * 累计完成 count 个账号后是否需要插入"分批延迟"。
+ * @param {number} completedCount 累计已完成账号数（含当前这个）。
+ * @param {object} [settings] 分批配置。
+ * @returns {boolean} 是否需要等待 batchDelaySec。
+ */
+export function shouldPauseAfter(completedCount, settings = {}) {
+  const config = normalizeBatchConfig(settings);
+  if (!config.enableBatchDelay) return false;
+  if (!Number.isFinite(completedCount) || completedCount <= 0) return false;
+  if (config.batchDelaySec <= 0) return false;
+  return completedCount % config.batchDelayEvery === 0;
+}
+
+/**
+ * "每 N 个号延迟"的等待毫秒数。
+ * @param {object} [settings] 分批配置。
+ * @returns {number} 毫秒；未启用时返回 0。
+ */
+export function batchDelayMs(settings = {}) {
+  const config = normalizeBatchConfig(settings);
+  if (!config.enableBatchDelay) return 0;
+  return config.batchDelaySec * 1000;
 }

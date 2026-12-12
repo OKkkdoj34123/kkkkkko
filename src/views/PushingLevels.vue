@@ -11,13 +11,13 @@
           <template #unchecked>手动停止</template>
         </n-switch>
         <n-input-number
-          v-model:value="maxRetries"
+          v-model:value="maxConsecutiveLoss"
           :min="1"
-          :max="999999"
+          :max="200"
           size="small"
           class="retry-input"
         />
-        <span class="retry-label">最大重试</span>
+        <span class="retry-label">连败上限</span>
         <n-input-number
           v-model:value="maxConcurrent"
           :min="1"
@@ -301,12 +301,14 @@ import { pushGlobalLog } from "@/stores/logCenter";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   acquireConnectionSlot,
+  configureConnectionBudget,
   releaseConnectionSlot,
 } from "@/utils/batch/connectionManager";
 import {
   closeConnectionIfUnused,
   retainConnection,
 } from "@/utils/connectionLifecycle";
+import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
 import { createPushCircuit } from "@/utils/pushCircuit";
 import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
@@ -329,7 +331,7 @@ const selectedTokenIds = ref([]);
 const selectedGroupIds = ref([]);
 const searchKeyword = ref("");
 const autoContinue = ref(true);
-const maxRetries = ref(999999);
+const maxConsecutiveLoss = ref(30);
 const autoScroll = ref(true);
 const onlyErrors = ref(false);
 const logsContainer = ref(null);
@@ -621,7 +623,6 @@ function initState(tokenId, tokenName) {
     wins: 0,
     losses: 0,
     retries: 0,
-    maxRetries: maxRetries.value || 999999,
     battles: 0,
     countdown: 0,
     totalTime: 0,
@@ -631,7 +632,7 @@ function initState(tokenId, tokenName) {
     maxConsecutiveErrors: 5,
     // 熔断器：连续失败/零胜/胜率过低/无推图数据/关卡停滞
     circuit: createPushCircuit({
-      maxConsecutiveLoss: 30,
+      maxConsecutiveLoss: Math.max(1, maxConsecutiveLoss.value),
       maxPlayedWithoutWin: 50,
       minWinRate: 0.05,
       winRateWindow: 20,
@@ -1067,7 +1068,8 @@ async function upgradeHangupReward(tokenId, tokenName) {
  */
 async function waitForPushWindow(state, tokenId, tokenName) {
   if (!state) return false;
-  let decision = runtimeCoordinator.canPush();
+  // 账号级判定：只有被定时任务点名的账号才需要让路。
+  let decision = runtimeCoordinator.canPush(tokenId);
   if (decision.allowed) {
     if (state.paused) {
       state.paused = false;
@@ -1088,7 +1090,7 @@ async function waitForPushWindow(state, tokenId, tokenName) {
 
   while (!state.stopFlag) {
     await sleep(5000);
-    decision = runtimeCoordinator.canPush();
+    decision = runtimeCoordinator.canPush(tokenId);
     if (decision.allowed) {
       state.paused = false;
       addLog(tokenId, tokenName, "定时任务窗口结束，恢复推关", "success");
@@ -1188,6 +1190,24 @@ async function runOneBattle(tokenId, tokenName) {
 
   if (battleTime <= 0) {
     return { success: false, error: state.lastError || "未获取到战斗时长" };
+  }
+
+  // 窗口剩余不足一场战斗时，直接等窗口结束再开新场，避免"超窗一整场"。
+  const windowLeft = runtimeCoordinator.canPush(tokenId).remainingMs;
+  if (
+    typeof windowLeft === "number" &&
+    windowLeft > 0 &&
+    battleTime * 1000 > windowLeft - 3000
+  ) {
+    addLog(
+      tokenId,
+      tokenName,
+      `本场预计 ${battleTime}s，但距定时任务仅剩 ${Math.max(0, Math.round(windowLeft / 1000))}s，暂不开新场`,
+      "info",
+    );
+    if (!(await waitForPushWindow(state, tokenId, tokenName)))
+      return { stopped: true };
+    return { success: false, deferred: true };
   }
 
   state.totalTime = battleTime;
@@ -1369,15 +1389,38 @@ async function startOne(tokenId) {
     return;
   }
 
+  // 多开标签页时只允许一个页面推关，避免两边抢同一个账号的连接。
+  if (!pushLeaderLock.acquire()) {
+    addLog(
+      tokenId,
+      tokenName,
+      "另一个标签页正在推关，本页已跳过（避免重复操作同一账号）",
+      "warning",
+    );
+    return;
+  }
+
   initState(tokenId, tokenName);
   const state = runningStates[tokenId];
   addLog(tokenId, tokenName, "开始推图", "success");
 
   // 与批量页共用连接槽位，避免「推关 + 定时任务」把连接数顶爆。
   try {
+    configureConnectionBudget({
+      quotas: { push: Math.max(1, maxConcurrent.value) },
+    });
     await acquireConnectionSlot({
-      maxActive: Math.max(1, maxConcurrent.value),
+      owner: "push",
       shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
+      onWait: ({ reason, budget }) =>
+        addLog(
+          tokenId,
+          tokenName,
+          reason === "quota"
+            ? `推关连接配额已满（${budget.used.push}/${budget.quotas.push}），排队等待…`
+            : `全局连接数已达上限（${budget.total}/${budget.globalMax}），排队等待…`,
+          "warning",
+        ),
     });
     state.ownsSlot = true;
   } catch (error) {
@@ -1444,6 +1487,8 @@ async function startOne(tokenId) {
       const result = await runOneBattle(tokenId, tokenName);
       if (result.stopped) break;
       if (!runningStates[tokenId] || runningStates[tokenId].stopFlag) break;
+      // 因窗口不足而推迟：不算失败、不触发熔断，直接进入下一轮。
+      if (result.deferred) continue;
 
       if (!result.success) {
         await sleep(3000);
@@ -1483,8 +1528,12 @@ async function startOne(tokenId) {
     }
 
     runtimeCoordinator.markPushEnd();
+    const stillRunning = Object.values(runningStates).some(
+      (item) => item?.running && item.tokenId !== tokenId,
+    );
+    if (!stillRunning) pushLeaderLock.release();
     if (finalState?.ownsSlot) {
-      releaseConnectionSlot();
+      releaseConnectionSlot("push");
       closeConnectionIfUnused(tokenStore, tokenId, "push");
     } else {
       releaseConnectionToken(tokenId, "push");
@@ -1510,7 +1559,7 @@ function stopOne(tokenId) {
     // 连接立即释放，让停止操作不必等当前这场战斗结束；
     // 但若批量页/其他页面仍在使用同一连接，则保留。
     if (state.ownsSlot) {
-      releaseConnectionSlot();
+      releaseConnectionSlot("push");
       state.ownsSlot = false;
     }
     closeConnectionIfUnused(tokenStore, tokenId, "push");

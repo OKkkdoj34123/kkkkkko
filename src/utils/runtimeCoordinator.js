@@ -33,27 +33,67 @@ export function createRuntimeCoordinator(options = {}) {
   const onChange = options.onChange || (() => {});
   const nowFn = options.now || (() => Date.now());
 
-  /** @type {number[]} 已启用的定时任务下次执行时间（毫秒）。 */
-  let scheduledTimes = [];
+  /**
+   * 已启用的定时任务窗口。
+   * `tokenIds` 为空表示"全账号型任务"（例如全员签到），会暂停所有推关；
+   * 有明确账号时只暂停被点名的账号。
+   * @type {Array<{at: number, tokenIds: string[]|null, name: string}>}
+   */
+  let scheduledScopes = [];
   let taskRunning = null; // { name, startedAt }
+  let taskWaiting = null; // { name, since } —— 排队/等待中，不阻塞推关
   let pushSessions = 0; // 正在推关的账号数量
   let lastSnapshotKey = "";
 
   const nearestTime = () => {
-    if (!scheduledTimes.length) return null;
-    return scheduledTimes.reduce((min, t) => (t < min ? t : min), Infinity);
+    if (!scheduledScopes.length) return null;
+    return scheduledScopes.reduce(
+      (min, scope) => (scope.at < min ? scope.at : min),
+      Infinity,
+    );
+  };
+
+  const normalizeTokenIds = (ids) =>
+    Array.isArray(ids) && ids.length ? ids.map(String) : null;
+
+  /**
+   * 某个账号在给定时间点是否被"临近窗口"覆盖。
+   * @param {number} now 当前时间。
+   * @param {string} [tokenId] 账号 id；不传表示只关心全局窗口。
+   * @returns {{blocked: boolean, reason: string, remainingMs: number|null}} 判定结果。
+   */
+  const evaluateWindow = (now, tokenId) => {
+    let blockedScope = null;
+    for (const scope of scheduledScopes) {
+      const remaining = scope.at - now;
+      if (remaining < 0 || remaining > pauseLeadMs) continue;
+      if (
+        !scope.tokenIds ||
+        (tokenId && scope.tokenIds.includes(String(tokenId)))
+      ) {
+        if (!blockedScope || remaining < blockedScope.remaining)
+          blockedScope = { scope, remaining };
+      }
+    }
+    if (!blockedScope) return { blocked: false, reason: "", remainingMs: null };
+    return {
+      blocked: true,
+      reason: `距定时任务「${blockedScope.scope.name || "定时任务"}」还有 ${Math.ceil(blockedScope.remaining / 1000)} 秒`,
+      remainingMs: blockedScope.remaining,
+    };
   };
 
   const snapshot = (now = nowFn()) => {
     const nextAt = nearestTime();
     const remainingMs = nextAt === null ? null : Math.max(0, nextAt - now);
     const taskBlocked = Boolean(taskRunning);
-    const windowBlocked =
-      remainingMs !== null && remainingMs <= pauseLeadMs && remainingMs >= 0;
+    const windowBlocked = evaluateWindow(now).blocked;
     return {
       nextTaskAt: nextAt,
       remainingMs,
       taskRunning: taskRunning ? { ...taskRunning } : null,
+      taskWaiting: taskWaiting ? { ...taskWaiting } : null,
+      scheduledScopes: scheduledScopes.length,
       pushActive: pushSessions > 0,
       pauseLeadMs,
       paused: taskBlocked || windowBlocked,
@@ -67,7 +107,7 @@ export function createRuntimeCoordinator(options = {}) {
       reason: taskBlocked
         ? `定时任务「${taskRunning.name}」正在执行`
         : windowBlocked
-          ? `距下一个定时任务还有 ${Math.ceil(remainingMs / 1000)} 秒`
+          ? evaluateWindow(now).reason
           : "",
     };
   };
@@ -94,18 +134,50 @@ export function createRuntimeCoordinator(options = {}) {
     },
 
     /**
-     * 上报定时任务的下次执行时刻。
-     * @param {number[]} times 毫秒时间戳数组，空数组表示没有启用的定时任务。
+     * 上报定时任务窗口（推荐）。
+     * @param {Array<{at: number, tokenIds?: string[]|null, name?: string}>} scopes 窗口列表。
      */
-    setScheduledTimes(times = []) {
-      scheduledTimes = (Array.isArray(times) ? times : []).filter(
-        (t) => Number.isFinite(t) && t > 0,
-      );
+    setScheduledScopes(scopes = []) {
+      scheduledScopes = (Array.isArray(scopes) ? scopes : [])
+        .filter((scope) => Number.isFinite(scope?.at) && scope.at > 0)
+        .map((scope) => ({
+          at: Number(scope.at),
+          name: scope.name || "定时任务",
+          tokenIds: normalizeTokenIds(scope.tokenIds),
+        }));
       emitIfChanged();
     },
 
-    /** 定时任务开始。 */
+    /**
+     * 兼容旧调用：只上报时刻，视为"全账号型任务"。
+     * @param {number[]} times 毫秒时间戳数组。
+     */
+    setScheduledTimes(times = []) {
+      this.setScheduledScopes(
+        (Array.isArray(times) ? times : [])
+          .filter((t) => Number.isFinite(t) && t > 0)
+          .map((at) => ({ at, name: "定时任务", tokenIds: null })),
+      );
+    },
+
+    /**
+     * 标记"定时任务已到点但还在排队/等待"，这不会阻塞推关。
+     * @param {string} name 任务名。
+     */
+    markTaskWaiting(name) {
+      taskWaiting = { name: name || "定时任务", since: nowFn() };
+      emitIfChanged();
+    },
+
+    /** 清除等待状态。 */
+    clearTaskWaiting() {
+      taskWaiting = null;
+      emitIfChanged();
+    },
+
+    /** 定时任务真正开始执行（此后才阻塞推关）。 */
     markTaskStart(name) {
+      taskWaiting = null;
       taskRunning = { name: name || "定时任务", startedAt: nowFn() };
       emitIfChanged();
     },
@@ -113,6 +185,7 @@ export function createRuntimeCoordinator(options = {}) {
     /** 定时任务结束（成功、失败、取消都要调用，否则推关会一直暂停）。 */
     markTaskEnd() {
       taskRunning = null;
+      taskWaiting = null;
       emitIfChanged();
     },
 
@@ -129,15 +202,35 @@ export function createRuntimeCoordinator(options = {}) {
 
     /**
      * 推关每一步之前调用。
+     * @param {string} [tokenId] 账号 id；传入后只按与该账号相关的窗口判定。
      * @param {number} [now] 便于测试注入时间。
      * @returns {{ allowed: boolean, reason: string, window: string, remainingMs: number|null }} 是否允许推关及原因。
      */
-    canPush(now = nowFn()) {
+    canPush(tokenId, now = nowFn()) {
+      // 兼容 canPush(now) 的旧调用
+      if (typeof tokenId === "number") {
+        now = tokenId;
+        tokenId = undefined;
+      }
+      if (taskRunning)
+        return {
+          allowed: false,
+          reason: `定时任务「${taskRunning.name}」正在执行`,
+          window: RUNTIME_WINDOW.TASK,
+          remainingMs: 0,
+        };
+      const windowState = evaluateWindow(now, tokenId);
+      if (windowState.blocked)
+        return {
+          allowed: false,
+          reason: windowState.reason,
+          window: RUNTIME_WINDOW.PAUSED,
+          remainingMs: windowState.remainingMs,
+        };
       const snap = snapshot(now);
-      const allowed = !snap.paused;
       return {
-        allowed,
-        reason: snap.reason,
+        allowed: true,
+        reason: "",
         window: snap.window,
         remainingMs: snap.remainingMs,
       };

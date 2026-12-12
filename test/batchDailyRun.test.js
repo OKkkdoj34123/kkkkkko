@@ -67,8 +67,11 @@ function fixture({
 } = {}) {
   const logs = [];
   const state = { runs: 0, closed: 0, connected };
-  // The shared manager owns one process-wide slot counter; reset it per case.
-  connectionModule.connectionQueue.active = 1;
+  // 共享连接预算：每个用例重置为「批量已占 1 个槽位」。
+  connectionModule.resetConnectionBudget({
+    used: { batch: 1 },
+    quotas: { batch: 2 },
+  });
   lifecycleModule.resetConnectionRefs();
   const context = {
     createConnectionManager: connectionModule.createConnectionManager,
@@ -189,7 +192,10 @@ test("batch releases the new connection it owns and respects the runner's pendin
 
 test("stop while waiting for a connection slot does not acquire a slot", async () => {
   const f = fixture();
-  f.connectionQueue.active = 2;
+  connectionModule.resetConnectionBudget({
+    used: { batch: 2 },
+    quotas: { batch: 2 },
+  });
   f.context.shouldStop.value = true;
   await assert.rejects(
     f.waitForConnectionSlot(),

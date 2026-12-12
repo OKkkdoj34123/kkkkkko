@@ -3153,6 +3153,13 @@ import {
   ref,
   watch,
 } from "vue";
+import {
+  registerTaskExecutor,
+  schedulerHostState,
+  startSchedulerHost,
+  takePendingDue,
+  unregisterTaskExecutor,
+} from "@/composables/useSchedulerHost";
 import { $emit } from "@/stores/events/index.ts";
 import { LOG_CATEGORY, pushGlobalLog } from "@/stores/logCenter";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
@@ -3160,6 +3167,7 @@ import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 import {
   addTaskSaveLog,
   availableTasks,
+  batchDelayMs,
   bossTimesOptions,
   // Constants
   boxTypeOptions,
@@ -3187,8 +3195,8 @@ import {
   formatTimeDifference,
   getTodayStartSec,
   isTodayAvailable,
-  matchesCronExpression,
   pickArenaTargetId,
+  shouldPauseAfter,
   validateCronExpression,
 } from "@/utils/batch";
 import {
@@ -3204,8 +3212,8 @@ import {
 } from "@/utils/connectionLifecycle";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
-import { isSameGameValue } from "@/utils/gameValue.js";
 
+import { isSameGameValue } from "@/utils/gameValue.js";
 import { runtimeCoordinator } from "@/utils/runtimeCoordinator";
 
 import { DEFAULT_WEIRD_TOWER_MAX_CLIMB } from "@/utils/towerClimbLimit.js";
@@ -3782,6 +3790,8 @@ const batchSettings = reactive({
   longDelay: 3000, // 长延迟（功法赠送等）
   // 其他配置
   maxActive: 2,
+  // 全局连接上限（推关 + 批量的总和），避免两页叠加把连接数顶爆
+  globalMaxConnections: 6,
   connectionTimeout: 10000,
   reconnectDelay: 1000,
   maxLogEntries: 1000,
@@ -3872,8 +3882,9 @@ const scheduledQueue = createSerialQueue({
       LOG_CATEGORY.SCHEDULE,
     ),
   onEvent: (event) => {
+    // 入队后只是"等待中"：手动批量还在跑时不该冻结推关，真正开始执行才阻塞。
     if (event.type === "start")
-      runtimeCoordinator.markTaskStart(event.item?.name);
+      runtimeCoordinator.markTaskWaiting(event.item?.name);
     if (event.type === "done" || event.type === "error")
       runtimeCoordinator.markTaskEnd();
     if (event.type === "duplicate")
@@ -4555,13 +4566,8 @@ const updateCountdowns = () => {
     }
   });
 
-  // 把「下一个执行时刻」同步给推关协调器，用于临近时暂停推关。
-  runtimeCoordinator.setScheduledTimes(
-    scheduledTasks.value
-      .filter((task) => task.enabled)
-      .map((task) => nextExecutionTimes.value[task.id])
-      .filter((time) => Number.isFinite(time)),
-  );
+  // 窗口发布统一由调度宿主负责（src/composables/useSchedulerHost.js），
+  // 这里只维护页面上的倒计时展示。
 };
 
 // 计算最短倒计时任务
@@ -4634,20 +4640,16 @@ watch(
   },
 );
 
-// Task scheduler variables - moved to component level scope
-const intervalId = ref(null);
+// 调度由布局级宿主负责（src/composables/useSchedulerHost.js），页面只注册执行器。
 let lastTaskExecution = null;
 let healthCheckInterval = null;
 const pageLoadTime = Date.now();
 
-// Health check for the scheduler
+// Health check：执行状态兜底 + 定时刷新
 const healthCheck = () => {
-  // If interval is not running, restart it
-  if (!intervalId.value) {
-    console.error(
-      `[${new Date().toISOString()}] Task scheduler interval is not running, restarting...`,
-    );
-    startScheduler();
+  if (!schedulerHostState.value.running) {
+    console.error(`[${new Date().toISOString()}] 调度宿主未运行，尝试重新启动`);
+    startSchedulerHost();
   }
 
   // 安全兜底：只有「确实没有任何执行迹象」时才复位，避免把长批量误判为卡死，
@@ -4688,106 +4690,6 @@ const healthCheck = () => {
   }
 };
 
-// Start the scheduler
-const startScheduler = () => {
-  // Clear any existing interval first
-  if (intervalId.value) {
-    clearInterval(intervalId.value);
-  }
-
-  // Check every 10 seconds instead of 60 seconds for more timely task execution
-  intervalId.value = setInterval(() => {
-    try {
-      const now = new Date();
-      const currentTime = now.toLocaleTimeString("zh-CN", {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-
-      // Don't skip all tasks if isRunning is true, just skip individual task execution if already running
-      const tasksToRun = scheduledTasks.value.filter((task) => task.enabled);
-
-      if (tasksToRun.length === 0) {
-        return;
-      }
-
-      tasksToRun.forEach((task) => {
-        let shouldRun = false;
-
-        if (task.runType === "daily") {
-          // Check if current time matches the scheduled time
-          const taskTime = task.runTime;
-          const nowTime = now.toLocaleTimeString("zh-CN", {
-            hour12: false,
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          shouldRun = nowTime === taskTime;
-        } else if (task.runType === "cron") {
-          // Improved cron expression parsing using shared utility
-          try {
-            shouldRun = matchesCronExpression(task.cronExpression, now);
-          } catch (error) {
-            console.error(
-              `[${new Date().toISOString()}] Error parsing cron expression ${task.cronExpression}:`,
-              error,
-            );
-            addLog({
-              time: currentTime,
-              message: `=== 解析定时任务 ${task.name} 的Cron表达式失败: ${error.message} ===`,
-              type: "error",
-            });
-            return;
-          }
-        }
-
-        if (shouldRun) {
-          // Check if the task was already executed in the last minute to avoid duplicate execution
-          // 必须带年月：仅用「日/时/分」会让跨月同一天同一时刻被判为已执行而漏跑。
-          const monthKey = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}`;
-          const taskExecutionKey = `${task.id}_${monthKey}_${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}_${String(now.getMinutes()).padStart(2, "0")}`;
-          const lastExecutionKey = localStorage.getItem(
-            `lastTaskExecution_${task.id}`,
-          );
-
-          if (lastExecutionKey !== taskExecutionKey) {
-            // Update last execution time
-            localStorage.setItem(
-              `lastTaskExecution_${task.id}`,
-              taskExecutionKey,
-            );
-
-            // Execute the task through the serial queue so A finishes before B starts
-            lastTaskExecution = Date.now();
-            scheduledQueue.resume();
-            scheduledQueue.enqueue({
-              key: task.id,
-              name: task.name,
-              run: () => executeScheduledTask(task),
-            });
-          } else {
-            // Only log once per minute to avoid spamming logs
-            // But since we check every 10s, this might log multiple times if we don't track logged state
-            // For now, we can skip logging "already executed" to keep logs clean
-          }
-        }
-      });
-    } catch (error) {
-      console.error(
-        `[${new Date().toISOString()}] Error in task scheduler:`,
-        error,
-      );
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务调度服务发生错误: ${error.message} ===`,
-        type: "error",
-      });
-    }
-  }, 10000); // Check every 10 seconds
-};
-
 // Token刷新等待处理函数
 const handleTokenRefreshWaiting = (data) => {
   addLog({
@@ -4799,13 +4701,34 @@ const handleTokenRefreshWaiting = (data) => {
 
 // Debug: Log initial state when component mounts
 onMounted(() => {
-  // Start the task scheduler after all functions are initialized
-  scheduleTaskExecution();
+  // 调度宿主由布局启动；这里注册"到点后如何执行"，并补跑离线期间错过的任务。
+  registerTaskExecutor(registerExecutorTask);
+  if (!schedulerHostState.value.running) startSchedulerHost();
+
+  const pending = takePendingDue();
+  if (pending.length) {
+    addLog({
+      time: new Date().toLocaleTimeString(),
+      message: `检测到 ${pending.length} 个错过的定时任务（15 分钟内），开始补执行`,
+      type: "warning",
+    });
+    for (const item of pending) {
+      const task = scheduledTasks.value.find((t) => t.id === item.taskId);
+      if (!task) continue;
+      registerExecutorTask(task);
+    }
+  }
+
   // Start countdown timer
   startCountdown();
   loadTaskTemplates();
   // 监听Token刷新等待事件
   $emit.on("token:refresh:waiting", handleTokenRefreshWaiting);
+
+  // 健康检查：执行状态兜底 + 定时刷新
+  if (healthCheckInterval) clearInterval(healthCheckInterval);
+  healthCheckInterval = setInterval(healthCheck, 5 * 60 * 1000);
+  healthCheck();
 });
 
 // Cleanup countdown interval on unmount
@@ -4818,44 +4741,12 @@ onBeforeUnmount(() => {
   // 移除Token刷新等待事件监听
   $emit.off("token:refresh:waiting", handleTokenRefreshWaiting);
 
-  // Cleanup task scheduler intervals
-  if (intervalId.value) {
-    clearInterval(intervalId.value);
-    intervalId.value = null;
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: "=== 定时任务调度服务已停止 ===",
-      type: "info",
-    });
-  }
-
+  unregisterTaskExecutor();
   if (healthCheckInterval) {
     clearInterval(healthCheckInterval);
     healthCheckInterval = null;
   }
 });
-
-// Task scheduler - ensure it runs properly
-const scheduleTaskExecution = () => {
-  // Log the start of the scheduler
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: "=== 定时任务调度服务已启动 ===",
-    type: "info",
-  });
-
-  // Start the scheduler
-  startScheduler();
-
-  // Health check every 5 minutes instead of 1 hour for more frequent safety checks
-  if (healthCheckInterval) {
-    clearInterval(healthCheckInterval);
-  }
-  healthCheckInterval = setInterval(healthCheck, 5 * 60 * 1000);
-
-  // Initial health check
-  healthCheck();
-};
 
 /** Resolve a configured task without evaluating user-controlled source code.
  * @param {string} taskName Stored task identifier.
@@ -6327,6 +6218,21 @@ const onFootballPickChange = async (val) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 把定时任务放入串行队列（定时触发与离线补执行共用）。
+ * @param {object} task 定时任务定义。
+ * @returns {void}
+ */
+const registerExecutorTask = (task) => {
+  lastTaskExecution = Date.now();
+  scheduledQueue.resume();
+  scheduledQueue.enqueue({
+    key: task.id,
+    name: task.name,
+    run: () => executeScheduledTask(task),
+  });
+};
+
 /** 可被“停止”打断的等待（分批延迟用）。 */
 const waitWithStop = async (ms) => {
   const deadline = Date.now() + ms;
@@ -6411,7 +6317,7 @@ const runDailyForToken = async (tokenId) => {
     return tokenStatus.value[tokenId];
   } finally {
     if (ownsSlot) {
-      releaseConnectionSlot();
+      releaseConnectionSlot("batch");
       // 只有本次会话创建的连接才考虑关闭；若推关等页面仍在使用则保留。
       closeConnectionIfUnused(tokenStore, tokenId, "daily");
     } else {
@@ -6433,6 +6339,7 @@ const runDailyForToken = async (tokenId) => {
  * @param {Array} [options.groups] 分批计划（优先级高于 ids）。
  * @param {string} [options.label] 模式标签，用于日志。
  * @param {"manual"|"scheduled"} [options.source] 触发来源，手动点击与定时任务互斥。
+ * @param {object|null} [options.config] 分批配置（滚动延迟判定用）。
  * @returns {Promise<{ ok: boolean, cancelled?: boolean, reason?: string }>} 会话结果。
  */
 const runBatchSession = async ({
@@ -6440,6 +6347,7 @@ const runBatchSession = async ({
   groups = null,
   label = "批量",
   source = "manual",
+  config = null,
 }) => {
   // 手动点击时如果定时任务正在跑（例如开箱/钓鱼这类不占 isRunning 的任务），
   // 直接拒绝，避免两条链路同时操作同一账号。
@@ -6488,6 +6396,9 @@ const runBatchSession = async ({
 
   isRunning.value = true;
   shouldStop.value = false;
+  if (source === "scheduled") runtimeCoordinator.markTaskStart(label);
+
+  let completedCount = 0;
 
   try {
     if (groups) {
@@ -6514,7 +6425,28 @@ const runBatchSession = async ({
         group.items.forEach((id) => {
           tokenStatus.value[id] = "waiting";
         });
-        await Promise.all(group.items.map((id) => runDailyForToken(id)));
+        // 每完成 N 个账号插入一次"分批延迟"（按累计数判定，与批次边界无关）。
+        await Promise.all(
+          group.items.map((id) =>
+            runDailyForToken(id).then(async (status) => {
+              completedCount += 1;
+              if (
+                config &&
+                shouldPauseAfter(completedCount, config) &&
+                !shouldStop.value
+              ) {
+                const delayMs = batchDelayMs(config);
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `已处理 ${completedCount} 个账号，按分批延迟等待 ${Math.round(delayMs / 1000)} 秒…`,
+                  type: "info",
+                });
+                await waitWithStop(delayMs);
+              }
+              return status;
+            }),
+          ),
+        );
       }
     } else {
       ids.forEach((id) => {
@@ -6576,7 +6508,7 @@ const startBatchInGroups = async (source = "manual", tokenIds = null) => {
     }`,
     type: "info",
   });
-  return runBatchSession({ groups, label: "分批执行", source });
+  return runBatchSession({ groups, label: "分批执行", source, config });
 };
 
 const stopBatch = () => {

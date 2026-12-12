@@ -23,7 +23,7 @@ test("pushing pauses inside the lead window before a scheduled task", () => {
   const decision = coordinator.canPush(NOW);
   assert.equal(decision.allowed, false);
   assert.equal(decision.window, RUNTIME_WINDOW.PAUSED);
-  assert.match(decision.reason, /下一个定时任务/);
+  assert.match(decision.reason, /定时任务「.*」还有 120 秒/);
 });
 
 test("pushing resumes once the scheduled task is far enough away", () => {
@@ -80,4 +80,41 @@ test("state changes are reported once per transition", () => {
     RUNTIME_WINDOW.PUSH,
     RUNTIME_WINDOW.IDLE,
   ]);
+});
+
+test("a task that only targets one account does not pause the others", () => {
+  const coordinator = createRuntimeCoordinator({
+    pauseLeadMs: 5 * 60 * 1000,
+    now: () => NOW,
+  });
+  coordinator.setScheduledScopes([
+    { at: NOW + 60 * 1000, tokenIds: ["acc-1"], name: "单号任务" },
+  ]);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+  assert.equal(coordinator.canPush("acc-2", NOW).allowed, true);
+  // 不传账号 = "还有账号可以推"，因此对单号任务返回允许
+  assert.equal(coordinator.canPush(NOW).allowed, true);
+});
+
+test("a global task still pauses every account", () => {
+  const coordinator = createRuntimeCoordinator({
+    pauseLeadMs: 5 * 60 * 1000,
+    now: () => NOW,
+  });
+  coordinator.setScheduledScopes([{ at: NOW + 60 * 1000, tokenIds: [] }]);
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+  assert.equal(coordinator.canPush("acc-9", NOW).allowed, false);
+});
+
+test("waiting for a slot does not block pushing until the task really starts", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markTaskWaiting("日常任务");
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
+  assert.equal(coordinator.snapshot(NOW).taskWaiting.name, "日常任务");
+
+  coordinator.markTaskStart("日常任务");
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
+  coordinator.markTaskEnd();
+  assert.equal(coordinator.canPush("acc-1", NOW).allowed, true);
+  assert.equal(coordinator.snapshot(NOW).taskWaiting, null);
 });

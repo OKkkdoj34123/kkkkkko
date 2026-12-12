@@ -252,11 +252,15 @@ import {
   Settings,
 } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
-import { ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 
 import { useRouter } from "vue-router";
 import GlobalLogCenter from "@/components/Common/GlobalLogCenter.vue";
 import ThemeToggle from "@/components/Common/ThemeToggle.vue";
+import {
+  startSchedulerHost,
+  stopSchedulerHost,
+} from "@/composables/useSchedulerHost";
 import { selectedToken, useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 
@@ -283,6 +287,15 @@ const handleUserAction = async (key) => {
       break;
   }
 };
+
+// 调度宿主挂在布局层：切页/刷新后都能继续判定定时任务是否到点。
+onMounted(() => {
+  startSchedulerHost();
+});
+
+onBeforeUnmount(() => {
+  stopSchedulerHost();
+});
 </script>
 
 <style scoped lang="scss">

@@ -142,6 +142,15 @@ Ring buffer with three categories (`push` / `daily` / `schedule`), level and acc
 #### 14. Connection Lifecycle (`src/utils/connectionLifecycle.js`)
 Reference counting per account: pages retain/release, and the socket is closed only when the last owner releases it, so pushing and batch runs no longer disconnect each other.
 
+#### 15. Scheduler Host (`src/composables/useSchedulerHost.js`)
+Layout-level 10s tick that decides which scheduled tasks are due, dedupes by `taskId_YYYYMM_DD_HH_mm`, publishes push windows to the coordinator, and keeps `pendingDue` (15 min TTL) when the batch page is not open.
+
+#### 16. Connection Budget (`configureConnectionBudget`)
+`globalMax` plus per-owner quotas (`push` / `batch`). Slots are granted only when both the owner quota and the global cap allow it, so the two pages cannot starve or over-subscribe each other.
+
+#### 17. Cross-tab Leader Lock (`src/utils/crossTabLead.js`)
+LocalStorage lease with heartbeat and TTL: only one tab may push at a time; other tabs skip with a clear log instead of fighting over the same account socket.
+
 ### Data Flow Architecture
 
 ```

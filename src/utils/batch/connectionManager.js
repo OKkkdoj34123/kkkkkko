@@ -6,24 +6,105 @@
  * is polled while waiting, so a stopped batch can never block on a full queue.
  */
 
-// 全局连接队列控制 - 限制并发连接数
+// 全局连接占用（展示用，等于 push + batch 之和）
 export const connectionQueue = { active: 0 };
 
-const SLOT_POLL_MS = 1000;
+const SLOT_POLL_MS = 500;
 const CONNECTION_POLL_MS = 500;
+const OWNERS = ["push", "batch"];
 
 /**
- * 申请一个连接槽位（推关页与批量页共用同一队列）。
+ * 连接预算：一个全局上限 + 各使用方配额。
+ *
+ * 旧实现让两个页面各自拿自己的 maxActive 去比对同一个计数器，
+ * 结果配额大的可以先占满、配额小的长期饥饿，且总连接数可能超过任一上限。
+ */
+const budget = {
+  globalMax: 6,
+  quotas: { push: 2, batch: 4 },
+  used: { push: 0, batch: 0 },
+};
+
+const normalizeOwner = (owner) => (OWNERS.includes(owner) ? owner : "batch");
+
+const totalUsed = () => budget.used.push + budget.used.batch;
+
+const syncActive = () => {
+  connectionQueue.active = totalUsed();
+  return connectionQueue.active;
+};
+
+/**
+ * 配置连接预算。只覆盖传入的字段，其余保持不变。
+ * @param {object} [options] 预算配置。
+ * @param {number} [options.globalMax] 全局最大并发连接数。
+ * @param {object} [options.quotas] 各使用方配额，如 `{ push: 2, batch: 4 }`。
+ * @returns {{globalMax: number, quotas: object, used: object, total: number}} 生效后的预算快照。
+ */
+export function configureConnectionBudget({ globalMax, quotas } = {}) {
+  if (Number.isFinite(globalMax) && globalMax > 0)
+    budget.globalMax = Math.floor(globalMax);
+  if (quotas && typeof quotas === "object") {
+    for (const owner of OWNERS) {
+      const value = Number(quotas[owner]);
+      if (Number.isFinite(value) && value >= 0)
+        budget.quotas[owner] = Math.floor(value);
+    }
+  }
+  // 单方配额不允许超过全局上限，避免配置自相矛盾
+  for (const owner of OWNERS)
+    budget.quotas[owner] = Math.min(budget.quotas[owner], budget.globalMax);
+  return getConnectionBudget();
+}
+
+/**
+ * 当前预算与占用快照。
+ * @returns {{globalMax: number, quotas: object, used: object, total: number}} 快照。
+ */
+export function getConnectionBudget() {
+  return {
+    globalMax: budget.globalMax,
+    quotas: { ...budget.quotas },
+    used: { ...budget.used },
+    total: totalUsed(),
+  };
+}
+
+/**
+ * 测试/重置用：清空占用并可指定初始占用与配额。
+ * @param {object} [initial] 初始状态。
+ * @param {object} [initial.used] 各使用方已占用数。
+ * @param {object} [initial.quotas] 配额覆盖。
+ * @param {number} [initial.globalMax] 全局上限覆盖。
+ */
+export function resetConnectionBudget(initial = {}) {
+  budget.used = { push: 0, batch: 0 };
+  if (initial.used) {
+    for (const owner of OWNERS) {
+      const value = Number(initial.used[owner]);
+      if (Number.isFinite(value) && value >= 0)
+        budget.used[owner] = Math.floor(value);
+    }
+  }
+  configureConnectionBudget(initial);
+  syncActive();
+}
+
+/**
+ * 申请一个连接槽位：先看本方配额，再看全局上限。
  * @param {object} [options] 参数。
- * @param {number} [options.maxActive] 允许的最大并发连接数。
+ * @param {"push"|"batch"} [options.owner] 使用方。
  * @param {Function} [options.shouldStop] 返回 true 时放弃等待并抛出 interrupted 错误。
- * @returns {Promise<number>} 当前占用的槽位数量。
+ * @param {Function} [options.onWait] 首次进入等待时回调，便于记一次日志。
+ * @returns {Promise<number>} 当前总占用数。
  * @throws {Error} 取消时抛出带 interrupted 标记的错误。
  */
 export async function acquireConnectionSlot({
-  maxActive = 2,
+  owner = "batch",
   shouldStop = () => false,
+  onWait,
 } = {}) {
+  const ownerKey = normalizeOwner(owner);
   const assertNotStopped = () => {
     if (shouldStop()) {
       const error = new Error("任务已停止，取消等待连接");
@@ -32,22 +113,36 @@ export async function acquireConnectionSlot({
     }
   };
 
-  while (connectionQueue.active >= maxActive) {
+  let notified = false;
+  for (;;) {
     assertNotStopped();
+    const quotaLeft = budget.used[ownerKey] < budget.quotas[ownerKey];
+    const globalLeft = totalUsed() < budget.globalMax;
+    if (quotaLeft && globalLeft) {
+      budget.used[ownerKey] += 1;
+      return syncActive();
+    }
+    if (!notified) {
+      notified = true;
+      onWait?.({
+        owner: ownerKey,
+        reason: quotaLeft ? "global" : "quota",
+        budget: getConnectionBudget(),
+      });
+    }
     await new Promise((r) => setTimeout(r, SLOT_POLL_MS));
   }
-  assertNotStopped();
-  connectionQueue.active++;
-  return connectionQueue.active;
 }
 
 /**
  * 释放一个连接槽位（重复释放不会把计数压成负数）。
- * @returns {number} 释放后的占用数量。
+ * @param {"push"|"batch"} [owner] 使用方。
+ * @returns {number} 释放后的总占用数。
  */
-export function releaseConnectionSlot() {
-  if (connectionQueue.active > 0) connectionQueue.active--;
-  return connectionQueue.active;
+export function releaseConnectionSlot(owner = "batch") {
+  const ownerKey = normalizeOwner(owner);
+  if (budget.used[ownerKey] > 0) budget.used[ownerKey] -= 1;
+  return syncActive();
 }
 
 /**
@@ -70,14 +165,31 @@ export function createConnectionManager({
   };
 
   /**
-   * 等待连接槽位（与推关页共用同一全局队列）
+   * 等待连接槽位（与推关页共用同一全局预算；配额取自批量设置）
    * @returns {Promise<number>} 当前占用的槽位数量。
    */
-  const waitForConnectionSlot = () =>
-    acquireConnectionSlot({
-      maxActive: batchSettings.maxActive,
-      shouldStop,
+  const waitForConnectionSlot = () => {
+    configureConnectionBudget({
+      quotas: { batch: batchSettings.maxActive },
+      globalMax: batchSettings.globalMaxConnections,
     });
+    return acquireConnectionSlot({
+      owner: "batch",
+      shouldStop,
+      onWait: ({ reason, budget: snapshot }) => {
+        if (reason === "quota")
+          log(
+            `批量连接配额已满（${snapshot.used.batch}/${snapshot.quotas.batch}），等待其他账号结束…`,
+            "warning",
+          );
+        else
+          log(
+            `全局连接数已达上限（${snapshot.total}/${snapshot.globalMax}），等待中…`,
+            "warning",
+          );
+      },
+    });
+  };
 
   /**
    * 等待连接建立
@@ -162,7 +274,7 @@ export function createConnectionManager({
         try {
           tokenStore.closeWebSocketConnection(tokenId);
         } finally {
-          releaseConnectionSlot();
+          releaseConnectionSlot("batch");
           onSlotChange?.(false);
         }
         throw new Error("连接失败 (重试后仍超时)");
@@ -206,9 +318,10 @@ export function createConnectionManager({
    */
   const closeConnection = (tokenId, tokenName, label = "连接已关闭") => {
     tokenStore.closeWebSocketConnection(tokenId);
-    releaseConnectionSlot();
+    releaseConnectionSlot("batch");
+    const snapshot = getConnectionBudget();
     log(
-      `${tokenName} ${label}  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+      `${tokenName} ${label}  (连接: ${snapshot.total}/${snapshot.globalMax})`,
     );
   };
 

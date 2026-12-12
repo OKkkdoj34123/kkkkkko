@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   connectionQueue,
   createConnectionManager,
+  resetConnectionBudget,
 } from "../src/utils/batch/connectionManager.js";
 
 /**
@@ -19,7 +20,7 @@ function setup({
   maxActive = 2,
 } = {}) {
   const state = { connected, closed: 0, created: 0, logs: [] };
-  connectionQueue.active = 0;
+  resetConnectionBudget({ quotas: { batch: maxActive } });
   const tokenStore = {
     getWebSocketStatus: () => (state.connected ? "connected" : "idle"),
     createWebSocketConnection() {
@@ -90,7 +91,7 @@ test("release never drives the shared counter below zero", () => {
 
 test("stop cancels a queued connection instead of waiting forever", async () => {
   const { manager, state, tokens } = setup({ maxActive: 2 });
-  connectionQueue.active = 2;
+  resetConnectionBudget({ used: { batch: 2 }, quotas: { batch: 2 } });
   state.stopped = true;
   await assert.rejects(
     manager.waitForConnectionSlot(),

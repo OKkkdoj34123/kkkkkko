@@ -85,3 +85,35 @@ npx vite build                 # 成功
 - 「同时跑推关和定时」要求先进入过批量日常页（调度器随该页 keep-alive 存活）；全新刷新后直接停在推关页不会触发定时任务。
 - 分时复用的暂停是**按时间窗全局生效**：即使某个定时任务只针对部分账号，临近时也会暂停所有推关账号。
 - 熔断阈值目前是代码内默认值，未在 UI 暴露；如需现场调节可加到设置面板。
+
+## 第二轮优化（同日，针对运行期缺陷）
+
+| # | 问题 | 改法 | 落点 |
+| --- | --- | --- | --- |
+| 1 | "每 N 个号延迟"与批次边界绑定，`batchSize` 与 N 不整除时永不触发（10/批 + 每 4 个 = 完全失效） | 改为按**累计完成数**滚动判定：`shouldPauseAfter(done, cfg)` + `batchDelayMs(cfg)`，在 `runDailyForToken` 完成后插入等待 | `src/utils/batch/batchGroups.js`、`BatchDailyTasks.vue` |
+| 2 | 推关/批量各自用自己的阈值比对同一计数器，配额大的一方可把另一方饿死，总连接数也可能超任一上限 | 引入**连接预算**：`globalMax`（默认 6）+ `quotas{push,batch}`，超限时分别提示"配额满/全局满" | `connectionManager.js`（`configureConnectionBudget` / `getConnectionBudget` / `acquireConnectionSlot({owner})`） |
+| 3 | 定时任务排队等待手动批量时就被标记为"运行中"，推关被冻结最多 30 分钟 | 队列 `start` 只记 `markTaskWaiting`（不阻塞），真正进入执行体才 `markTaskStart` | `runtimeCoordinator.js`、`BatchDailyTasks.vue` |
+| 4 | 任意定时任务进入窗口就暂停**全部**推关账号 | 窗口携带 `tokenIds`，`canPush(tokenId)` 只拦被点名的账号；空列表视为全账号任务 | `runtimeCoordinator.js`（`setScheduledScopes`）、`PushingLevels.vue` |
+| 5 | 暂停只发生在开新场前，可能超窗一整场 | 用 `battleTime` 预估：`预计结束 > 剩余窗口` 就不开新场，返回 `deferred`（不计入熔断） | `PushingLevels.vue` |
+| 6 | 调度器在批量页内，刷新后没进该页则定时任务不触发、窗口也拿不到 | 抽出 `useSchedulerHost`：布局级 10s 轮询 + 统一发布窗口；无执行器时记 `pendingDue`（15 分钟内补跑） | `src/composables/useSchedulerHost.js`、`DefaultLayout.vue` |
+| 7 | 多标签页各跑一份推关，互相抢连接 | `crossTabLead` 租约锁（localStorage 心跳 + TTL），推关启动前抢锁，最后一个账号结束释放 | `src/utils/crossTabLead.js`、`PushingLevels.vue` |
+
+附带调整：
+- 批量页"最大重试(999999)"改为"连败上限"（默认 30），真正接到熔断器；
+- 连接日志从"队列 x/maxActive"改为"连接 total/globalMax（批量配额 used/quota）"；
+- 批量设置新增"全局连接上限"，避免两页叠加。
+
+### 预期效果
+
+- 分批延迟在任意 `batchSize / N` 组合下都精确生效；
+- 总连接数有硬上限，两个页面不再互相饿死或叠加超限；
+- 定时任务排队期间推关照常进行，不再出现"等 30 分钟也暂停"；
+- 单账号任务不再冻结全体推关，推关有效时长提升；
+- 超窗从"一整场战斗"降到 0；
+- 刷新后直接停在推关页也能触发定时任务；无批量页时明确告警并补跑；
+- 多标签页只有一个在推关。
+
+### 验证
+
+`node --test test/*.test.js` → **194 项通过**（新增 crossTabLead 4 项、协调器账号级窗口/等待态 3 项、分批滚动判定改写 3 项）；
+`eslint src test --max-warnings 0`、`prettier --check`、默认与 `--base=/kkkkkko/` 两种 `vite build` 均通过。
