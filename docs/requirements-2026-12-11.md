@@ -209,3 +209,44 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - 新增 7 项单测（`runtimeStateCore`），全量 **214 项通过**。
 - ESLint 0/0、Prettier 通过、默认与子路径构建成功、dev server 编译四个新文件均 200。
+
+## 第六轮：作战台独立路由页
+
+### 需求与预期输出
+
+把作战台从"布局级抽屉"改为**左侧菜单可进入的独立页面**：可收藏、可刷新、整屏使用；
+状态条保留但改为跳转；空数据时给出明确引导而不是空白页。
+
+### 实现
+
+- 抽取共用视图 `src/components/Console/BattleConsoleContent.vue`（原抽屉内容，去掉抽屉壳）：
+  四宫格 + 连接占用、推关账号表、定时任务表、排队列表、统一日志四分类。
+- 新增页面 `src/views/BattleConsole.vue`：页头（更新时间 + 跳转按钮）、空态引导、
+  资源占用（`getConnectionBudget()`）、正文内容组件；`defineOptions({name:"BattleConsole"})`。
+- 路由：由 `unplugin-vue-router` 依据 `src/views/BattleConsole.vue` 自动生成
+  `/BattleConsole`，随既有 `generatedRoutes` 挂到 `/admin` 下 → `/admin/BattleConsole`；
+  `src/typed-router.d.ts` 已包含该路由，无需手写 router。
+- 菜单：`DefaultLayout.vue` 在「主线推关」后新增「作战台」（`Speedometer` 图标）。
+- 状态条：`RuntimeStatusBar` 的「作战台」按钮改为 `router.push('/admin/BattleConsole')`，
+  不再打开抽屉；原 `BattleConsolePanel.vue` 删除，避免双实现。
+
+### 异常与空态处理
+
+- 两个页面都没打开过（`updatedAt === 0`）时显示引导卡片：一键打开主线推关/批量日常，
+  并说明"打开后切回来即可看到数据，任务不会中断"。
+- 没有任何推关账号 / 没有配置定时任务时，各自面板显示占位文案。
+- 日志为空时显示占位；分类切换不影响全局日志缓冲。
+- 页面卸载清理 1s 定时器（预算与倒计时刷新），不会泄漏。
+
+### 保留行为
+
+- 状态条、运行态上报、命令总线、调度宿主、推关/批量逻辑均未改动语义；
+  唯一变化是抽屉入口变为页面入口，命令仍由页面消费。
+- 菜单新增项不影响既有路由与权限（沿用 `requiresToken` 的父级守卫）。
+
+### 验证
+
+- 单测 **214 项通过**（本轮无逻辑新增，回归为主）。
+- ESLint 0/0、Prettier 通过。
+- 默认与 `--base=/kkkkkko/` 两种构建成功；`typed-router.d.ts` 已生成 `/BattleConsole`。
+- dev server 编译 `BattleConsole.vue`、`BattleConsoleContent.vue`、状态条、布局均 200。

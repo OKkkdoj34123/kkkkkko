@@ -40,17 +40,16 @@
 
     <div class="rb-spacer"></div>
 
-    <n-button size="tiny" quaternary @click="$emit('openConsole')">
-      作战台
-    </n-button>
+    <n-button size="tiny" quaternary @click="openConsole">作战台</n-button>
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { batchRuntime, pushRuntime } from "@/stores/runtimeState";
 
-defineEmits(["openConsole"]);
+const router = useRouter();
 
 const now = ref(Date.now());
 let timer = null;
@@ -65,6 +64,8 @@ onBeforeUnmount(() => {
   if (timer) clearInterval(timer);
   timer = null;
 });
+
+const openConsole = () => router.push("/admin/BattleConsole");
 
 const pushTagType = computed(() => {
   if (pushRuntime.pausedCount > 0) return "warning";

@@ -61,6 +61,16 @@
             <span>主线推关</span>
           </router-link>
           <router-link
+            to="/admin/BattleConsole"
+            class="nav-item"
+            active-class="active"
+          >
+            <n-icon>
+              <Speedometer />
+            </n-icon>
+            <span>作战台</span>
+          </router-link>
+          <router-link
             to="/admin/message-test"
             class="nav-item"
             active-class="active"
@@ -227,7 +237,7 @@
     </n-drawer>
     <div class="main">
       <!-- 全局运行状态条：推关 / 定时 / 队列，一眼看清，点击打开作战台 -->
-      <RuntimeStatusBar @open-console="consoleVisible = true" />
+      <RuntimeStatusBar />
       <!-- 推关与批量日常需要常驻：切到别的页面时定时调度与推关循环不能停。 -->
       <router-view v-slot="{ Component }">
         <keep-alive :include="['BatchDailyTasks', 'PushingLevels']">
@@ -236,7 +246,6 @@
       </router-view>
     </div>
     <GlobalLogCenter />
-    <BattleConsolePanel v-model:show="consoleVisible" />
   </div>
 </template>
 
@@ -253,12 +262,12 @@ import {
   Menu,
   PersonCircle,
   Settings,
+  Speedometer,
 } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 
 import { useRouter } from "vue-router";
-import BattleConsolePanel from "@/components/Common/BattleConsolePanel.vue";
 import GlobalLogCenter from "@/components/Common/GlobalLogCenter.vue";
 import RuntimeStatusBar from "@/components/Common/RuntimeStatusBar.vue";
 import ThemeToggle from "@/components/Common/ThemeToggle.vue";
@@ -270,7 +279,6 @@ import { selectedToken, useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 
 const tokenStore = useTokenStore();
-const consoleVisible = ref(false);
 const router = useRouter();
 const message = useMessage();
 
