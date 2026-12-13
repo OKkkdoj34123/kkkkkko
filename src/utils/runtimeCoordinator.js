@@ -84,6 +84,30 @@ export function createRuntimeCoordinator(options = {}) {
     };
   };
 
+  /**
+   * 本账号相关的最早任务剩余时间：只算包含该账号（或全账号）的任务。
+   * 不在任何任务范围内 → 0，表示"没有属于它的窗口"，不该拿来限制它。
+   * @param {string} tokenId 账号 id。
+   * @param {number} now 当前时间。
+   * @returns {number} 毫秒；无相关任务为 0。
+   */
+  const scopedRemaining = (tokenId, now) => {
+    let best = 0;
+    for (const scope of scheduledScopes) {
+      const remaining = scope.at - now;
+      if (remaining <= 0) continue;
+      if (
+        scope.tokenIds &&
+        scope.tokenIds.length &&
+        tokenId &&
+        !scope.tokenIds.includes(String(tokenId))
+      )
+        continue;
+      if (!best || remaining < best) best = remaining;
+    }
+    return best;
+  };
+
   const snapshot = (now = nowFn()) => {
     const nextAt = nearestTime();
     const remainingMs = nextAt === null ? null : Math.max(0, nextAt - now);
@@ -256,6 +280,7 @@ export function createRuntimeCoordinator(options = {}) {
           reason: "",
           window: pushSessions > 0 ? RUNTIME_WINDOW.PUSH : RUNTIME_WINDOW.IDLE,
           remainingMs: snapshot(now).remainingMs,
+          scopedRemainingMs: scopedRemaining(tokenId, now),
         };
       if (taskRunning) {
         // 执行期同样按账号范围判定：任务只管 A 时，B 可以继续推。
@@ -268,6 +293,7 @@ export function createRuntimeCoordinator(options = {}) {
             reason: `定时任务「${taskRunning.name}」正在执行`,
             window: RUNTIME_WINDOW.TASK,
             remainingMs: 0,
+            scopedRemainingMs: 0,
           };
       }
       const windowState = evaluateWindow(now, tokenId);
@@ -277,6 +303,7 @@ export function createRuntimeCoordinator(options = {}) {
           reason: windowState.reason,
           window: RUNTIME_WINDOW.PAUSED,
           remainingMs: windowState.remainingMs,
+          scopedRemainingMs: windowState.remainingMs || 0,
         };
       const snap = snapshot(now);
       return {
@@ -284,6 +311,7 @@ export function createRuntimeCoordinator(options = {}) {
         reason: "",
         window: snap.window,
         remainingMs: snap.remainingMs,
+        scopedRemainingMs: scopedRemaining(tokenId, now),
       };
     },
 

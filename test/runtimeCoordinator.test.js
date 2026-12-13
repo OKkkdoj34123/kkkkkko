@@ -171,3 +171,26 @@ test("slot demand is clamped to a non-negative integer", () => {
   coordinator.updateTaskSlotDemand("7");
   assert.equal(coordinator.snapshot(NOW).taskRunning.slotDemand, 7);
 });
+
+test("scopedRemaining only counts tasks that include this account", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.setScheduledScopes([
+    { at: NOW + 10 * 60_000, name: "全量", tokenIds: [] },
+    { at: NOW + 3 * 60_000, name: "只带A", tokenIds: ["A"] },
+  ]);
+  assert.equal(coordinator.canPush("A").scopedRemainingMs, 3 * 60_000);
+  assert.equal(
+    coordinator.canPush("B").scopedRemainingMs,
+    10 * 60_000,
+    "B 不在「只带A」范围，应取下一个含它的任务",
+  );
+});
+
+test("an account outside every task has no scoped window", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.setScheduledScopes([
+    { at: NOW + 2 * 60_000, name: "只带A", tokenIds: ["A"] },
+  ]);
+  assert.equal(coordinator.canPush("B").scopedRemainingMs, 0);
+  assert.equal(coordinator.canPush("B").allowed, true);
+});

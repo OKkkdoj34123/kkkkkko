@@ -1012,7 +1012,10 @@ function applyLevel(state, level, serverBossName = "") {
 function phaseText(card) {
   switch (card.phase) {
     case "battling":
-      return `战斗剩余 ${formatDuration(card.countdown)}`;
+      // 倒计时归零后还在等结算：不要显示"剩余 0s"（看起来像卡死）
+      return card.countdown > 0
+        ? `战斗剩余 ${formatDuration(card.countdown)}`
+        : "结算中…（见日志）";
     case "waiting-slot":
       return "排队等待连接";
     case "connecting": {
@@ -1403,6 +1406,11 @@ async function runOneBattle(tokenId, tokenName) {
     return { stopped: true };
 
   let battleTime = 0;
+  // 节流：同一账号 1.2s 内不重复请求战斗时长（服务器对高频调用返回 400340）
+  const sinceCalc = Date.now() - (state.lastCalcAt || 0);
+  if (sinceCalc < 1200) await sleep(1200 - sinceCalc);
+  state.lastCalcAt = Date.now();
+
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await tokenStore.sendMessageWithPromise(
@@ -1446,12 +1454,16 @@ async function runOneBattle(tokenId, tokenName) {
       }
 
       state.lastError = sanitizeError(error);
-      addLog(
-        tokenId,
-        tokenName,
-        `计算战斗时间失败：${state.lastError}`,
-        "error",
-      );
+      // 服务器错误（如 400340）可能高频返回：同一个账号 15 秒内只留一条
+      if (Date.now() - (state.lastCalcErrorAt || 0) > 15_000) {
+        state.lastCalcErrorAt = Date.now();
+        addLog(
+          tokenId,
+          tokenName,
+          `计算战斗时间失败：${state.lastError}`,
+          "error",
+        );
+      }
       const failure = state.circuit.recordError();
       applyCircuitDecision(state, failure, tokenId, tokenName);
       return { success: false, error: state.lastError };
@@ -1462,21 +1474,31 @@ async function runOneBattle(tokenId, tokenName) {
     return { success: false, error: state.lastError || "未获取到战斗时长" };
   }
 
-  // 窗口剩余不足一场战斗时，直接等窗口结束再开新场，避免"超窗一整场"。
-  const windowLeft = runtimeCoordinator.canPush(tokenId).remainingMs;
+  // 窗口剩余不足一场战斗时不开新场。
+  // 关键：只认"包含本账号"的任务窗口——此前取全局 remainingMs，
+  // 会把不在任务范围内的账号也一直挡住，配合外层立即重试形成刷屏与 400340。
+  const windowDecision = runtimeCoordinator.canPush(tokenId);
+  const windowLeft = windowDecision.allowed
+    ? windowDecision.scopedRemainingMs
+    : windowDecision.remainingMs;
   if (
     typeof windowLeft === "number" &&
     windowLeft > 0 &&
     battleTime * 1000 > windowLeft - 3000
   ) {
-    addLog(
-      tokenId,
-      tokenName,
-      `本场预计 ${battleTime}s，但距定时任务仅剩 ${Math.max(0, Math.round(windowLeft / 1000))}s，暂不开新场`,
-      "info",
-    );
+    // 同一账号 30 秒内只提示一次，避免刷屏
+    if (Date.now() - (state.lastDeferLogAt || 0) > 30_000) {
+      state.lastDeferLogAt = Date.now();
+      addLog(
+        tokenId,
+        tokenName,
+        `本场预计 ${battleTime}s，但距定时任务仅剩 ${Math.max(0, Math.round(windowLeft / 1000))}s，暂不开新场`,
+        "info",
+      );
+    }
     if (!(await waitForPushWindow(state, tokenId, tokenName)))
       return { stopped: true };
+    await sleep(2000);
     return { success: false, deferred: true };
   }
 
@@ -1852,8 +1874,11 @@ async function startOne(tokenId) {
       const result = await runOneBattle(tokenId, tokenName);
       if (result.stopped) break;
       if (!runningStates[tokenId] || runningStates[tokenId].stopFlag) break;
-      // 因窗口不足而推迟：不算失败、不触发熔断，直接进入下一轮。
-      if (result.deferred) continue;
+      // 因窗口不足而推迟：不算失败、不触发熔断，退避后进入下一轮（避免紧循环刷日志/刷接口）。
+      if (result.deferred) {
+        await sleep(2000);
+        continue;
+      }
 
       touchConnectionSlot("push", tokenId);
       pushScheduler.noteBattle(tokenId);
