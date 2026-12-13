@@ -576,3 +576,15 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - `同时推关` 应 ≤ `全局连接上限 - 1`（当前 6 → 建议 4–5），否则必然互相抢连接。
 - 长战斗场景下"提前量"应 ≥ 单场时长，否则暂停指令来不及生效。
+
+## 第十四轮：补齐"全局连接上限"设置项
+
+- 现象：设置弹窗里只有「最大并发数」，找不到"全局连接上限"。
+- 原因：`batchSettings.globalMaxConnections` 只存在于默认值，**既没有 UI，也从未被应用**
+  （`configureConnectionBudget` 从未收到 `globalMax`），所以实际一直是写死的 6。
+  「最大并发数」是日常任务并发（`maxActive`），不是推关/全局上限。
+- 修复：
+  - 连接设置新增「全局连接上限」输入框（1–20，默认 6），并加说明文案；
+  - `applyPushLinkSettings()` 读取/保存设置时调用 `configureConnectionBudget({ globalMax })`，
+    使其真正生效；
+  - 保存时仍保证 `globalMax ≥ maxActive`，且配额会被钳制到全局上限以内。

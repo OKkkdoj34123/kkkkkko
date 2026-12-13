@@ -2523,6 +2523,28 @@
                   style="width: 100px"
                 />
               </div>
+              <div
+                class="setting-item"
+                style="
+                  flex-direction: row;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <label class="setting-label">全局连接上限</label>
+                <n-input-number
+                  v-model:value="batchSettings.globalMaxConnections"
+                  :min="1"
+                  :max="20"
+                  :step="1"
+                  size="small"
+                  style="width: 100px"
+                />
+              </div>
+            </div>
+            <div style="font-size: 12px; color: #86909c; margin-top: 4px">
+              全局上限 = 推关 + 日常同时占用的 WebSocket 总数上限（默认 6，建议
+              8–12）。 「最大并发数」只是日常任务的并发，不含推关。
             </div>
             <n-divider title-placement="left" style="margin: 12px 0 8px 0"
               >分批执行设置</n-divider
@@ -3292,6 +3314,7 @@ import {
   defaultBlackMarketPurchaseList,
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
+import { configureConnectionBudget } from "@/utils/batch/connectionManager";
 import {
   closeConnectionIfUnused,
   releaseConnectionToken,
@@ -3974,6 +3997,10 @@ const handleBatchCommands = () => {
 
 /** 把"推关联动"配置同步到协调器。 */
 const applyPushLinkSettings = () => {
+  // 全局连接上限：推关与日常共享的硬上限（此前只有默认值 6，设置里改了也不生效）
+  configureConnectionBudget({
+    globalMax: Math.max(1, Number(batchSettings.globalMaxConnections) || 6),
+  });
   runtimeCoordinator.setLinkedEnabled(batchSettings.enablePushPause !== false);
   const lead = Number(batchSettings.pushPauseLeadMinutes);
   runtimeCoordinator.setPauseLeadMs(
