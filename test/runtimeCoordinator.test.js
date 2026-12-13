@@ -194,31 +194,3 @@ test("an account outside every task has no scoped window", () => {
   assert.equal(coordinator.canPush("B").scopedRemainingMs, 0);
   assert.equal(coordinator.canPush("B").allowed, true);
 });
-
-test("a stale running task is released automatically", () => {
-  let clock = NOW;
-  const coordinator = createRuntimeCoordinator({
-    now: () => clock,
-    taskMaxMs: 60_000,
-  });
-  coordinator.markTaskStart("卡住的任务", ["A"], { slotDemand: 2 });
-  assert.equal(coordinator.canPush("A").allowed, false);
-  clock += 61_000;
-  const decision = coordinator.canPush("A");
-  assert.equal(decision.allowed, true, "超时后应自动解除暂停");
-  const snap = coordinator.snapshot();
-  assert.equal(snap.taskRunning, null);
-  assert.match(snap.taskExpired.reason, /超过 1 分钟/);
-});
-
-test("expectedDurationMs overrides the default max", () => {
-  let clock = NOW;
-  const coordinator = createRuntimeCoordinator({ now: () => clock });
-  coordinator.markTaskStart("长任务", ["A"], {
-    expectedDurationMs: 5 * 60_000,
-  });
-  clock += 4 * 60_000;
-  assert.equal(coordinator.canPush("A").allowed, false);
-  clock += 2 * 60_000;
-  assert.equal(coordinator.canPush("A").allowed, true);
-});

@@ -19,9 +19,6 @@ export const RUNTIME_WINDOW = {
 /** 默认提前量：5 分钟。 */
 export const DEFAULT_PAUSE_LEAD_MS = 5 * 60 * 1000;
 
-/** 任务占用窗口的最长时长：超过后自动解除，防止异常任务把推送永久冻结。 */
-export const TASK_MAX_MS = 30 * 60 * 1000;
-
 /**
  * @param {object} [options] 协调配置。
  * @param {number} [options.pauseLeadMs] 提前多少毫秒暂停推关。
@@ -33,9 +30,6 @@ export function createRuntimeCoordinator(options = {}) {
   let pauseLeadMs = Number.isFinite(options.pauseLeadMs)
     ? options.pauseLeadMs
     : DEFAULT_PAUSE_LEAD_MS;
-  const taskMaxMs = Number.isFinite(options.taskMaxMs)
-    ? options.taskMaxMs
-    : TASK_MAX_MS;
   const onChange = options.onChange || (() => {});
   const nowFn = options.now || (() => Date.now());
 
@@ -46,9 +40,7 @@ export function createRuntimeCoordinator(options = {}) {
    * @type {Array<{at: number, tokenIds: string[]|null, name: string}>}
    */
   let scheduledScopes = [];
-  let taskRunning = null;
-  /** 最近一次"任务超时自动解除"的记录（供界面提示）。 */
-  let taskExpired = null; // { name, startedAt, tokenIds }
+  let taskRunning = null; // { name, startedAt, tokenIds }
   let taskWaiting = null; // { name, since } —— 排队/等待中，不阻塞推关
   let pushSessions = 0; // 正在推关的账号数量
   let linkedEnabled = true; // 定时任务与推关是否联动（关闭后推关永不让路）
@@ -116,27 +108,7 @@ export function createRuntimeCoordinator(options = {}) {
     return best;
   };
 
-  /**
-   * 任务占用是否已超时：超时则解除并记录原因，避免异常任务永久冻结推关。
-   * @param {number} now 当前时间。
-   * @returns {boolean} 本次是否发生了自动解除。
-   */
-  const expireTaskIfStale = (now) => {
-    if (!taskRunning || !taskRunning.expiresAt) return false;
-    if (now < taskRunning.expiresAt) return false;
-    const name = taskRunning.name;
-    taskRunning = null;
-    taskExpired = {
-      name,
-      at: now,
-      reason: `定时任务「${name}」超过 ${Math.round(taskMaxMs / 60000)} 分钟仍未结束，已自动解除暂停`,
-    };
-    emitIfChanged();
-    return true;
-  };
-
   const snapshot = (now = nowFn()) => {
-    expireTaskIfStale(now);
     const nextAt = nearestTime();
     const remainingMs = nextAt === null ? null : Math.max(0, nextAt - now);
     const taskBlocked = Boolean(taskRunning);
@@ -146,7 +118,6 @@ export function createRuntimeCoordinator(options = {}) {
       remainingMs,
       taskRunning: taskRunning ? { ...taskRunning } : null,
       taskWaiting: taskWaiting ? { ...taskWaiting } : null,
-      taskExpired: taskExpired ? { ...taskExpired } : null,
       scheduledScopes: scheduledScopes.length,
       pushActive: pushSessions > 0,
       pauseLeadMs,
@@ -258,9 +229,6 @@ export function createRuntimeCoordinator(options = {}) {
         startedAt: nowFn(),
         tokenIds: normalizeTokenIds(tokenIds),
         slotDemand: Math.max(0, Math.floor(Number(options.slotDemand) || 0)),
-        expiresAt:
-          nowFn() +
-          Math.max(60_000, Number(options.expectedDurationMs) || taskMaxMs),
       };
       emitIfChanged();
     },
@@ -306,7 +274,6 @@ export function createRuntimeCoordinator(options = {}) {
         now = tokenId;
         tokenId = undefined;
       }
-      expireTaskIfStale(now);
       if (!linkedEnabled)
         return {
           allowed: true,

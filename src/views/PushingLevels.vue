@@ -1700,13 +1700,12 @@ function pendingCandidates() {
 /** 按老化顺序把空闲槽位填满（仅轮转开启时生效）。 */
 function launchQueued() {
   if (!pushSessionActive) return; // 没点过"开始推图"就不自动拉起账号
-  // 注意：这里不再要求"轮转开启"。任务到点让出的账号，任务结束后
-  // 即使没开轮转也必须能自动回到推关，否则会一直停在"等待定时任务结束"。
+  if (!rotationEnabled.value) return;
+  // 每 1.5 秒最多拉起一个，交接错峰，避免同时握手触发服务器限流
   if (Date.now() - lastLaunchAt < 1500) return;
   if (!canLaunchMore()) return;
   const next = pushScheduler.pickNext(pendingCandidates(), {
-    // 轮转关闭时不使用冷却，任务结束立即恢复
-    cooldownMs: rotationEnabled.value ? rotationConfig.value.cooldownMs : 0,
+    cooldownMs: rotationConfig.value.cooldownMs,
   });
   if (!next) return;
   lastLaunchAt = Date.now();
