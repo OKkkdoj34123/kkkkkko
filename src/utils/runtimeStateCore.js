@@ -15,6 +15,7 @@ export const PUSH_STATE_DEFAULT = {
   stoppedReason: "",
   leader: true,
   rotationEnabled: false,
+  unlimited: false,
   rotationLabel: "",
   handoffs: 0,
   tokens: [],
@@ -126,6 +127,8 @@ export function mergePushState(base, patch = {}, now = Date.now()) {
     queuedCount: numeric(patch.queuedCount, base.queuedCount),
     pauseReason: patch.pauseReason ?? base.pauseReason,
     stoppedReason: patch.stoppedReason ?? base.stoppedReason,
+    unlimited:
+      patch.unlimited === undefined ? base.unlimited : Boolean(patch.unlimited),
     rotationEnabled:
       patch.rotationEnabled === undefined
         ? base.rotationEnabled

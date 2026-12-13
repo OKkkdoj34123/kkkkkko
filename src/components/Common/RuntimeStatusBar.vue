@@ -46,8 +46,16 @@
 
     <div class="rb-spacer"></div>
 
-    <n-tag size="small" :bordered="false" :title="budgetTitle">
-      连接 {{ budget.total }}/{{ budget.globalMax }}
+    <n-tag
+      size="small"
+      :type="pushRuntime.unlimited ? 'warning' : 'default'"
+      :bordered="false"
+      :title="budgetTitle"
+    >
+      <template v-if="pushRuntime.unlimited">
+        不限并发 · 推关 {{ pushRuntime.runningCount }}
+      </template>
+      <template v-else>连接 {{ budget.total }}/{{ budget.globalMax }}</template>
     </n-tag>
     <n-button size="tiny" quaternary @click="openConsole">作战台</n-button>
   </div>

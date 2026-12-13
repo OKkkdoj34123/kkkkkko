@@ -19,6 +19,10 @@
       </div>
     </div>
 
+    <div v-if="pushRuntime.unlimited" class="bc-rotation bc-unlimited">
+      不限并发模式：推关连接不受全局上限约束（当前
+      {{ pushRuntime.runningCount }} 个），服务器可能限流，掉线属预期代价
+    </div>
     <div v-if="pushRuntime.rotationEnabled" class="bc-rotation">
       轮转：{{ pushRuntime.rotationLabel }} · 已让出
       {{ pushRuntime.handoffs }} 次 · 槽位上限由「同时推关 / 全局上限」共同决定
@@ -335,6 +339,11 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
   margin-bottom: 8px;
 }
 
+.bc-unlimited {
+  color: #f0a020;
+  background: rgba(240, 160, 32, 0.1);
+}
+
 .bc-budget {
   display: flex;
   flex-direction: column;
@@ -484,6 +493,11 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
     border-radius: 6px;
     padding: 6px 10px;
     margin-bottom: 8px;
+  }
+
+  .bc-unlimited {
+    color: #f0a020;
+    background: rgba(240, 160, 32, 0.1);
   }
 
   .bc-budget {

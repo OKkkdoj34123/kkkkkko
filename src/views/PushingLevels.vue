@@ -22,9 +22,20 @@
           v-model:value="maxConcurrent"
           :min="1"
           :max="10"
+          :disabled="unlimitedConcurrency"
           size="small"
           class="retry-input"
         />
+        <n-tooltip>
+          <template #trigger>
+            <n-switch v-model:value="unlimitedConcurrency" size="small">
+              <template #checked>不限并发</template>
+              <template #unchecked>受限并发</template>
+            </n-switch>
+          </template>
+          开启后不再受"同时推关"和"全局连接上限"限制，所选账号全部同时推关；
+          服务器可能限流，出现掉线属正常代价。
+        </n-tooltip>
         <span class="retry-label">同时推关</span>
         <n-input-number
           v-model:value="reconnectAttempts"
@@ -389,6 +400,8 @@ const TORCH_REFRESH_INTERVAL = 30000;
 const message = useMessage();
 /** 推关时同时保持的 WebSocket 数量（与批量页共用同一全局槽位）。 */
 const maxConcurrent = ref(2);
+// 不限并发：跳过连接槽位闸门，所选账号全部同时推关（默认关闭）
+const unlimitedConcurrency = ref(false);
 /** 单次断线的最大重连尝试次数（指数退避）。 */
 const reconnectAttempts = ref(5);
 const tokenStore = useTokenStore();
@@ -747,6 +760,7 @@ function initState(tokenId, tokenName) {
     phase: "idle", // idle|waiting-slot|waiting-window|connecting|reconnecting|battling|rotation-wait|stopped
     userStopped: false, // 用户主动停止，轮转不再自动拉起
     yielded: false, // 本轮因轮转/任务让出
+    unlimited: false, // 本次会话未参与共享预算（不限并发）
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -797,6 +811,7 @@ function currentPushSettings() {
     maxConcurrent: maxConcurrent.value,
     reconnectAttempts: reconnectAttempts.value,
     maxConsecutiveLoss: maxConsecutiveLoss.value,
+    unlimitedConcurrency: unlimitedConcurrency.value,
     rotationMode: rotationMode.value,
     rotationBattles: rotationBattles.value,
     rotationMinutes: rotationMinutes.value,
@@ -826,6 +841,7 @@ function publishPushRuntime() {
       states.find((state) => state.stoppedReason)?.stoppedReason || "",
     leader: pushLeaderLock.isLeader(),
     rotationEnabled: rotationEnabled.value,
+    unlimited: unlimitedConcurrency.value,
     rotationLabel: rotationLabel.value,
     handoffs: rotationYieldCount,
     tokens: states.map((state) => ({
@@ -1609,6 +1625,8 @@ async function runOneBattle(tokenId, tokenName) {
  */
 /** 当前允许推关占用的槽位上限（任务期间先给任务预留，剩下的才给推关）。 */
 function pushSlotCap() {
+  if (unlimitedConcurrency.value)
+    return Math.max(1, selectedTokenIds.value.length);
   const b = getConnectionBudget();
   const snap = runtimeCoordinator.snapshot();
   const demand = snap.taskRunning?.slotDemand || 0;
@@ -1618,6 +1636,7 @@ function pushSlotCap() {
 
 /** 还有没有余量再拉起一个账号。 */
 function canLaunchMore() {
+  if (unlimitedConcurrency.value) return true;
   const b = getConnectionBudget();
   return b.total < b.globalMax && b.used.push < pushSlotCap();
 }
@@ -1692,23 +1711,31 @@ async function startOne(tokenId) {
     configureConnectionBudget({
       quotas: { push: Math.max(1, maxConcurrent.value) },
     });
-    state.phase = "waiting-slot";
-    await acquireConnectionSlot({
-      owner: "push",
-      tokenId,
-      shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
-      onWait: ({ reason, budget }) =>
-        addLog(
-          tokenId,
-          tokenName,
-          reason === "quota"
-            ? `推关配额已满（推关 ${budget.used.push}/${budget.quotas.push}，全局 ${budget.total}/${budget.globalMax}），排队等待…`
-            : `全局连接已满（${budget.total}/${budget.globalMax}），排队等待…`,
-          "warning",
-        ),
-    });
-    state.ownsSlot = true;
-    state.phase = "connecting";
+    if (unlimitedConcurrency.value) {
+      // 不限并发：不参与共享预算，直接建连（仍保留握手闸门，避免瞬间同时握手）
+      state.phase = "connecting";
+      state.ownsSlot = false;
+      state.unlimited = true;
+    } else {
+      state.phase = "waiting-slot";
+      await acquireConnectionSlot({
+        owner: "push",
+        tokenId,
+        shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
+        onWait: ({ reason, budget }) =>
+          addLog(
+            tokenId,
+            tokenName,
+            reason === "quota"
+              ? `推关配额已满（推关 ${budget.used.push}/${budget.quotas.push}，全局 ${budget.total}/${budget.globalMax}），排队等待…`
+              : `全局连接已满（${budget.total}/${budget.globalMax}），排队等待…`,
+            "warning",
+          ),
+      });
+      state.ownsSlot = true;
+      state.unlimited = false;
+      state.phase = "connecting";
+    }
   } catch (error) {
     state.running = false;
     state.lastError = error?.message || "等待连接槽位被取消";
@@ -1804,7 +1831,10 @@ async function startOne(tokenId) {
 
       touchConnectionSlot("push", tokenId);
       pushScheduler.noteBattle(tokenId);
-      if (pushScheduler.shouldRotate(tokenId, rotationConfig.value)) {
+      if (
+        !unlimitedConcurrency.value &&
+        pushScheduler.shouldRotate(tokenId, rotationConfig.value)
+      ) {
         yieldForRotation(
           current,
           tokenId,
@@ -1873,8 +1903,26 @@ async function startOne(tokenId) {
   }
 }
 
+/**
+ * 不限并发：把所选账号全部拉起（错峰 300ms，避免瞬间同时握手）。
+ * @returns {Promise<void>} 拉起动作发起后即返回。
+ */
+async function launchUnlimited() {
+  for (const tokenId of selectedTokenIds.value) {
+    if (runningStates[tokenId]?.running || runningStates[tokenId]?.userStopped)
+      continue;
+    pushScheduler.register(tokenId);
+    void startOne(tokenId);
+    await sleep(300);
+  }
+}
+
 async function startSelected() {
   pushSessionActive = true;
+  if (unlimitedConcurrency.value) {
+    await launchUnlimited();
+    return;
+  }
   if (rotationEnabled.value) {
     // 轮转模式：只拉起额度内的账号，其余按老化顺序排队
     for (const tokenId of selectedTokenIds.value)
@@ -2026,6 +2074,8 @@ onMounted(() => {
       200,
       Math.max(1, savedSettings.maxConsecutiveLoss),
     );
+  if (typeof savedSettings.unlimitedConcurrency === "boolean")
+    unlimitedConcurrency.value = savedSettings.unlimitedConcurrency;
   if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
     rotationMode.value = savedSettings.rotationMode;
   if (Number.isFinite(savedSettings.rotationBattles))
@@ -2091,6 +2141,7 @@ watch(
     maxConcurrent,
     reconnectAttempts,
     maxConsecutiveLoss,
+    unlimitedConcurrency,
     rotationMode,
     rotationBattles,
     rotationMinutes,
