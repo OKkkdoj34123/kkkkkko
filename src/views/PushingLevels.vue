@@ -343,14 +343,22 @@ import { pushGlobalLog } from "@/stores/logCenter";
 import { reportPushState, takeRuntimeCommands } from "@/stores/runtimeState";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
+  createAccountScheduler,
+  normalizeRotationConfig,
+  ROTATION_MODE,
+} from "@/utils/accountScheduler";
+import {
   acquireConnectionSlot,
   acquireConnectPermit,
   configureConnectionBudget,
+  getConnectionBudget,
   releaseConnectionSlot,
   releaseConnectPermit,
+  touchConnectionSlot,
 } from "@/utils/batch/connectionManager";
 import {
   closeConnectionIfUnused,
+  releaseConnectionToken,
   retainConnection,
 } from "@/utils/connectionLifecycle";
 import { pushLeaderLock } from "@/utils/crossTabLead";

@@ -1,5 +1,31 @@
 # 更新日志
 
+## [2.0.12] - 2026-12-13
+
+### 🐛 修复：主线推关整页空白
+
+- **原因**：新增的 `ROTATION_MODE` / `getConnectionBudget` / `touchConnectionSlot` 使用了但没导入；`ROTATION_MODE` 在 setup 顶层执行，抛 ReferenceError 导致组件未创建。
+- **修复**：补齐三处导入（另补 `releaseConnectionToken`），并新增 `test/importGuard.test.js` 静态检查"用了但没导入"的工具符号，防止复发。
+
+### ✅ 验证
+
+单测 254 → **260 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功。
+
+---
+
+## [2.0.12] - 2026-12-13
+
+### 🐛 修复：主线推关整页空白
+
+- **原因**：新增的 `ROTATION_MODE` / `getConnectionBudget` / `touchConnectionSlot` 使用了但没导入；`ROTATION_MODE` 在 setup 顶层执行，抛 ReferenceError 导致组件未创建。
+- **修复**：补齐三处导入（另补 `releaseConnectionToken`），并新增 `test/importGuard.test.js` 静态检查"用了但没导入"的工具符号，防止复发。
+
+### ✅ 验证
+
+单测 254 → **260 项通过**；ESLint 0/0；Prettier 通过；默认与子路径构建成功。
+
+---
+
 ## [2.0.11] - 2026-12-13
 
 ### ✨ 50 账号轮转与定时任务整合

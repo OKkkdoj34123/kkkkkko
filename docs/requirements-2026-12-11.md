@@ -466,3 +466,47 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - 单测 **243 → 254 项通过**（新增账号调度器 7 项、槽位租约 2 项、任务槽位声明 2 项）。
 - ESLint 0/0、Prettier 通过、默认与子路径构建成功。
+
+## 第十一轮：修复"主线推关整页空白"
+
+### 现象与根因
+
+- 现象：`/admin/PushingLevels` 整页空白，只有顶部菜单与状态条（`推关 0`、`连接 0/6`），无法开始推关。
+- 根因：本轮新增的 `ROTATION_MODE`、`getConnectionBudget`、`touchConnectionSlot` **使用但未导入**。
+  其中 `ROTATION_MODE` 在 setup 顶层被执行（`ref(ROTATION_MODE.OFF)`），
+  抛 `ReferenceError` → 组件未创建 → 整页空白；keep-alive 缓存了失败实例，再次进入仍是空白。
+- 为何没被拦住：项目启用 `unplugin-auto-import`，基础 ESLint 的 `no-undef` 是关闭的；构建期也不会报未定义全局。
+
+### 修复
+
+- `PushingLevels.vue` 补齐导入：`accountScheduler` 三个符号、`connectionManager` 的
+  `getConnectionBudget` / `touchConnectionSlot`、`connectionLifecycle` 的 `releaseConnectionToken`。
+- 新增防回归测试 `test/importGuard.test.js`：扫描 5 个核心文件的 `<script setup>`，
+  比对 `src/utils`、`src/stores`、`src/composables` 的具名导出，发现"用了但没导入"直接失败。
+
+### 验证
+
+- 单测 **254 → 260 项通过**（新增 importGuard 6 项，其中一项会在导入缺失时给出具体符号名）。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功。
+
+## 第十一轮：修复"主线推关整页空白"
+
+### 现象与根因
+
+- 现象：`/admin/PushingLevels` 整页空白，只有顶部菜单与状态条（`推关 0`、`连接 0/6`），无法开始推关。
+- 根因：本轮新增的 `ROTATION_MODE`、`getConnectionBudget`、`touchConnectionSlot` **使用但未导入**。
+  其中 `ROTATION_MODE` 在 setup 顶层被执行（`ref(ROTATION_MODE.OFF)`），
+  抛 `ReferenceError` → 组件未创建 → 整页空白；keep-alive 缓存了失败实例，再次进入仍是空白。
+- 为何没被拦住：项目启用 `unplugin-auto-import`，基础 ESLint 的 `no-undef` 是关闭的；构建期也不会报未定义全局。
+
+### 修复
+
+- `PushingLevels.vue` 补齐导入：`accountScheduler` 三个符号、`connectionManager` 的
+  `getConnectionBudget` / `touchConnectionSlot`、`connectionLifecycle` 的 `releaseConnectionToken`。
+- 新增防回归测试 `test/importGuard.test.js`：扫描 5 个核心文件的 `<script setup>`，
+  比对 `src/utils`、`src/stores`、`src/composables` 的具名导出，发现"用了但没导入"直接失败。
+
+### 验证
+
+- 单测 **254 → 260 项通过**（新增 importGuard 6 项，其中一项会在导入缺失时给出具体符号名）。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功。
