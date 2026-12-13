@@ -260,7 +260,7 @@
               <n-button
                 size="tiny"
                 type="primary"
-                @click="startOne(card.tokenId)"
+                @click="startSingle(card.tokenId)"
                 >启动</n-button
               >
             </div>
@@ -439,6 +439,8 @@ const tickNow = ref(Date.now());
 let tickTimer = null;
 let rotationTimer = null;
 let lastLaunchAt = 0; // 交接节流：避免一批账号同时重连
+// 用户是否已显式启动推关：勾选账号/分组只改变"候选集合"，不应自动开跑
+let pushSessionActive = false;
 let rotationYieldCount = 0;
 
 const torchOptions = [
@@ -699,6 +701,7 @@ function groupChipStyle(group) {
 }
 
 function clearSelection() {
+  pushSessionActive = false;
   pushScheduler.clear();
   clearPushSession();
   Object.keys(runningStates).forEach((tokenId) => {
@@ -847,6 +850,7 @@ function handlePushCommands() {
   const commands = takeRuntimeCommands("push");
   for (const command of commands) {
     if (command.type === "stopAll") {
+      pushSessionActive = false;
       Object.values(runningStates)
         .filter((state) => state?.running)
         .forEach((state) => stopOne(state.tokenId));
@@ -1628,6 +1632,7 @@ function pendingCandidates() {
 
 /** 按老化顺序把空闲槽位填满（仅轮转开启时生效）。 */
 function launchQueued() {
+  if (!pushSessionActive) return; // 没点过"开始推图"就不自动拉起账号
   if (!rotationEnabled.value) return;
   // 每 1.5 秒最多拉起一个，交接错峰，避免同时握手触发服务器限流
   if (Date.now() - lastLaunchAt < 1500) return;
@@ -1869,6 +1874,7 @@ async function startOne(tokenId) {
 }
 
 async function startSelected() {
+  pushSessionActive = true;
   if (rotationEnabled.value) {
     // 轮转模式：只拉起额度内的账号，其余按老化顺序排队
     for (const tokenId of selectedTokenIds.value)
@@ -1882,6 +1888,13 @@ async function startSelected() {
       await sleep(2000);
     }
   }
+}
+
+/** 单号启动（卡片按钮）：同样视为本轮会话已开始，轮转才会补位。 */
+function startSingle(tokenId) {
+  pushSessionActive = true;
+  pushScheduler.register(tokenId);
+  void startOne(tokenId);
 }
 
 function stopOne(tokenId) {
@@ -1902,6 +1915,7 @@ function stopOne(tokenId) {
 }
 
 function stopSelected() {
+  pushSessionActive = false;
   selectedTokenIds.value.forEach((tokenId) => {
     if (isRunning(tokenId)) stopOne(tokenId);
   });
@@ -2055,6 +2069,7 @@ onMounted(() => {
     level: "warning",
     message: `检测到上次未结束的推关（${resumable.length} 个账号），自动恢复`,
   });
+  pushSessionActive = true;
   resumable.forEach((tokenId, index) => {
     setTimeout(() => {
       if (runningStates[tokenId]?.running) return;
