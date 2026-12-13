@@ -47,6 +47,7 @@ test("push tokens are normalized and keep numbers finite", () => {
     stoppedReason: "",
     waitMs: 0,
     runs: 0,
+    cooldownUntil: 0,
     retryAt: 0,
     retryAttempt: 0,
   });

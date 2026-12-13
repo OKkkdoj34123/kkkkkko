@@ -45,6 +45,49 @@
           class="retry-input"
         />
         <span class="retry-label">重连次数</span>
+        <n-popover trigger="click" placement="bottom-end">
+          <template #trigger>
+            <n-button size="small" quaternary>
+              重连策略：冷却 {{ cooldownMinutes }} 分
+            </n-button>
+          </template>
+          <div class="rotation-panel">
+            <div class="rotation-row">
+              <span>冷却时长(分钟)</span>
+              <n-input-number
+                v-model:value="cooldownMinutes"
+                :min="1"
+                :max="120"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-row">
+              <span>任务后延迟(秒)</span>
+              <n-input-number
+                v-model:value="postTaskDelaySec"
+                :min="0"
+                :max="300"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-row">
+              <span>启用错峰(秒/个)</span>
+              <n-input-number
+                v-model:value="resumeStaggerSec"
+                :min="0"
+                :max="60"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-tip">
+              连接 10 次（或 120 秒预算）仍失败即放弃，进入冷却；冷却 10
+              分钟起、 连续失败翻倍、最长 60 分钟，每小时最多自动重启 5 次。
+            </div>
+          </div>
+        </n-popover>
         <n-button
           v-if="failedTokenIds.length"
           size="small"
@@ -272,7 +315,27 @@
             </div>
           </template>
           <template v-else>
-            <div v-if="card.phase === 'retry-wait'">
+            <div v-if="card.phase === 'cooldown'">
+              <div class="waiting-line">
+                冷却中：{{ cooldownText(card) }} 后自动重启
+              </div>
+              <div class="card-actions">
+                <span
+                  class="err-text"
+                  :title="card.stoppedReason || card.lastError"
+                >
+                  {{ card.stoppedReason || card.lastError || "连接失败" }}
+                </span>
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  @click="startSingle(card.tokenId)"
+                >
+                  立即重连
+                </n-button>
+              </div>
+            </div>
+            <div v-else-if="card.phase === 'retry-wait'">
               <div class="waiting-line">
                 等待自动重试：{{ retryCountdownText(card) }}（第
                 {{ card.retryAttempt }}/3 次）
@@ -404,6 +467,12 @@ import {
   releaseConnectionToken,
   retainConnection,
 } from "@/utils/connectionLifecycle";
+import {
+  budgetLeft,
+  CONNECT_DEFAULTS,
+  COOLDOWN_DEFAULTS,
+  cooldownMsFor,
+} from "@/utils/connectPolicy";
 import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
 import { createPushCircuit } from "@/utils/pushCircuit";
@@ -436,6 +505,15 @@ const maxConcurrent = ref(2);
 const unlimitedConcurrency = ref(false);
 // 自动恢复：失败账号按 5/15/45 分钟退避自动重试（默认关闭，只对网络/资源类生效）
 const autoRecover = ref(false);
+// 重连策略：放弃后的冷却时长、任务结束后的恢复延迟与逐个错峰
+const cooldownMinutes = ref(10);
+const postTaskDelaySec = ref(15);
+const resumeStaggerSec = ref(3);
+/** @type {Map<string, {until: number, consecutive: number, restarts: number[]}>} */
+const connectCooldowns = new Map();
+let postTaskResumeAt = 0;
+let prevTaskRunning = false;
+let lastStaggerLaunchAt = 0;
 const autoStore = createAutoRecoverStore();
 let lastAutoRetryAt = 0;
 // 近 5 分钟握手统计（成功/尝试），用于"全局健康度"门控
@@ -454,7 +532,7 @@ function noteConnectStat(ok) {
   if (ok) connectStats.value.success += 1;
 }
 /** 单次断线的最大重连尝试次数（指数退避）。 */
-const reconnectAttempts = ref(5);
+const reconnectAttempts = ref(10);
 const tokenStore = useTokenStore();
 
 const selectedTokenIds = ref([]);
@@ -658,6 +736,7 @@ const runningCards = computed(() => {
         lastError: state.lastError || "",
         phase: state.phase || "idle",
         connectStartedAt: state.connectStartedAt || 0,
+        cooldownUntil: state.cooldownUntil || 0,
         retryAt: autoStore.snapshotOf(tokenId)?.dueAt || 0,
         retryAttempt: (autoStore.snapshotOf(tokenId)?.attempt || 0) + 1,
         stoppedReason: state.stoppedReason || "",
@@ -911,6 +990,9 @@ function currentPushSettings() {
     maxConsecutiveLoss: maxConsecutiveLoss.value,
     unlimitedConcurrency: unlimitedConcurrency.value,
     autoRecover: autoRecover.value,
+    cooldownMinutes: cooldownMinutes.value,
+    postTaskDelaySec: postTaskDelaySec.value,
+    resumeStaggerSec: resumeStaggerSec.value,
     rotationMode: rotationMode.value,
     rotationBattles: rotationBattles.value,
     rotationMinutes: rotationMinutes.value,
@@ -955,6 +1037,7 @@ function publishPushRuntime() {
       phase: state.phase || "idle",
       stoppedReason: state.stoppedReason || "",
       waitMs: pushScheduler.waitMs(state.tokenId),
+      cooldownUntil: state.cooldownUntil || 0,
       retryAt: autoStore.snapshotOf(state.tokenId)?.dueAt || 0,
       retryAttempt: (autoStore.snapshotOf(state.tokenId)?.attempt || 0) + 1,
       runs: pushScheduler.snapshotOf(state.tokenId).runs,
@@ -1133,6 +1216,8 @@ function phaseText(card) {
       return "等待定时任务结束";
     case "rotation-wait":
       return "本轮结束，排队等下一轮";
+    case "cooldown":
+      return `冷却中：${cooldownText(card)} 后自动重启`;
     case "stopped":
       return card.stoppedReason || "已停止";
     default:
@@ -1145,6 +1230,18 @@ function phaseText(card) {
  * @param {object} card 卡片数据。
  * @returns {string} 文案。
  */
+/**
+ * 冷却剩余时间文案。
+ * @param {object} card 卡片数据。
+ * @returns {string} 形如 09:12。
+ */
+function cooldownText(card) {
+  const remain = Math.max(0, (card.cooldownUntil || 0) - Date.now());
+  const mm = String(Math.floor(remain / 60000)).padStart(2, "0");
+  const ss = String(Math.floor((remain % 60000) / 1000)).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
 function retryCountdownText(card) {
   if (!card.retryAt) return "排队中";
   const remain = Math.max(0, card.retryAt - Date.now());
@@ -1195,11 +1292,13 @@ async function waitConnected(tokenId, timeoutMs = 8000) {
  */
 async function ensureConnected(tokenId, options = {}) {
   const {
-    maxAttempts = 5,
-    baseDelayMs = 1000,
-    maxDelayMs = 15000,
-    connectWaitMs = 8000,
+    maxAttempts = CONNECT_DEFAULTS.maxAttempts,
+    baseDelayMs = CONNECT_DEFAULTS.baseDelayMs,
+    maxDelayMs = CONNECT_DEFAULTS.maxDelayMs,
+    connectWaitMs = CONNECT_DEFAULTS.connectWaitMs,
   } = options;
+  const budgetMs = Number(options.budgetMs) || CONNECT_DEFAULTS.budgetMs;
+  const startedAt = Date.now();
   if (isConnected(tokenId)) return true;
 
   const token = getToken(tokenId);
@@ -1212,6 +1311,16 @@ async function ensureConnected(tokenId, options = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const state = runningStates[tokenId];
     if (state?.stopFlag) return false;
+    // 时间预算：10 次 × 6 秒等待 + 退避最多 2 分钟，超了就放弃进冷却
+    if (budgetLeft(startedAt, Date.now(), budgetMs) <= 0) {
+      addLog(
+        tokenId,
+        tokenName,
+        `连接预算用尽（${Math.round(budgetMs / 1000)}s，已试 ${attempt - 1} 次），放弃本次重连`,
+        "warning",
+      );
+      return false;
+    }
     if (state) {
       state.phase = attempt > 1 ? "reconnecting" : "connecting";
       if (!state.connectStartedAt) state.connectStartedAt = Date.now();
@@ -1254,6 +1363,7 @@ async function ensureConnected(tokenId, options = {}) {
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         const okState = runningStates[tokenId];
         if (okState) okState.connectStartedAt = 0;
+        connectCooldowns.delete(String(tokenId));
         return true;
       }
       addLog(
@@ -1693,6 +1803,7 @@ async function runOneBattle(tokenId, tokenName) {
         state.wins += 1;
         state.retries = 0;
         autoStore.noteSuccess(tokenId);
+        clearCooldown(tokenId);
         state.consecutiveErrors = 0;
         applyLevel(state, nextLevel || state.level + 1, nextBossName);
         addLog(
@@ -1856,6 +1967,44 @@ function maybeAutoRetry() {
   }
 }
 
+/**
+ * 冷却结束后的自动重启：逐个、错峰，且遵守任务窗口与额度。
+ * @returns {void}
+ */
+function maybeCooldownResume() {
+  if (!pushSessionActive || !connectCooldowns.size) return;
+  const now = Date.now();
+  if (now < postTaskResumeAt) return; // 任务刚结束：先等恢复延迟
+  if (now - lastStaggerLaunchAt < Math.max(0, resumeStaggerSec.value) * 1000)
+    return;
+  if (!canLaunchMore()) return;
+  if (runtimeCoordinator.snapshot().taskRunning) return;
+
+  for (const [id, item] of [...connectCooldowns.entries()]) {
+    const state = runningStates[id];
+    if (!state || state.userStopped || !getToken(id)) {
+      connectCooldowns.delete(id);
+      continue;
+    }
+    if (now < item.until) continue;
+    connectCooldowns.set(id, {
+      until: 0,
+      consecutive: item.consecutive,
+      restarts: [...item.restarts, now],
+    });
+    state.cooldownUntil = 0;
+    lastStaggerLaunchAt = now;
+    addLog(
+      id,
+      state.tokenName || id,
+      `冷却结束，自动重启连接（本小时第 ${item.restarts.length + 1}/${COOLDOWN_DEFAULTS.maxRestartsPerHour} 次）`,
+      "info",
+    );
+    void startOne(id, { auto: true });
+    return;
+  }
+}
+
 let autoRetryTimer = null;
 
 function launchQueued() {
@@ -1863,7 +2012,14 @@ function launchQueued() {
   // 注意：不再要求"轮转开启"。定时任务到点让出的账号，任务结束后
   // 即使没开轮转也必须能回到推关；但只恢复"让位退出"的账号，
   // 不把"连接失败的账号"也自动重试（否则会无限重连）。
-  if (Date.now() - lastLaunchAt < 1500) return;
+  const now = Date.now();
+  if (now < postTaskResumeAt) return; // 定时任务刚结束：延迟 + 错峰后再拉起
+  // 任务结束后的 2 分钟内用更大的错峰间隔，避免几十个号同时握手
+  const launchGap =
+    now - postTaskResumeAt < 120_000
+      ? Math.max(1500, resumeStaggerSec.value * 1000)
+      : 1500;
+  if (now - lastLaunchAt < launchGap) return;
   if (!canLaunchMore()) return;
   const candidates = [...yieldedTokens].filter((tokenId) => {
     const state = runningStates[tokenId];
@@ -1977,6 +2133,9 @@ async function startOne(tokenId, options = {}) {
       }))
     ) {
       state.lastError = "WebSocket 未连接";
+      // 用户主动停止不进冷却；其余（网络/服务器）统一进入冷却等待重启
+      if (!state.stopFlag && !state.userStopped)
+        enterConnectCooldown(tokenId, tokenName);
       return;
     }
 
@@ -2199,8 +2358,64 @@ async function startSelected() {
 function startSingle(tokenId) {
   pushSessionActive = true;
   autoStore.cancel(tokenId);
+  clearCooldown(tokenId);
   pushScheduler.register(tokenId);
   void startOne(tokenId);
+}
+
+/**
+ * 放弃本次重连，进入冷却：10 分钟起、连续失败翻倍、最长 60 分钟；
+ * 每小时最多自动重启 5 次，超过则转"需人工"。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ * @returns {void}
+ */
+function enterConnectCooldown(tokenId, tokenName) {
+  const state = runningStates[tokenId];
+  if (!state || state.userStopped) return;
+  const key = String(tokenId);
+  const prev = connectCooldowns.get(key);
+  const now = Date.now();
+  const consecutive = (prev?.consecutive || 0) + 1;
+  const restarts = (prev?.restarts || []).filter((at) => now - at < 3_600_000);
+  if (restarts.length >= COOLDOWN_DEFAULTS.maxRestartsPerHour) {
+    connectCooldowns.delete(key);
+    state.phase = "stopped";
+    state.cooldownUntil = 0;
+    state.stoppedReason = `冷却重启次数已用尽（${COOLDOWN_DEFAULTS.maxRestartsPerHour} 次/小时），需人工启动`;
+    addLog(tokenId, tokenName, state.stoppedReason, "error");
+    return;
+  }
+  const wait = cooldownMsFor(consecutive, {
+    baseMs: Math.max(1, cooldownMinutes.value) * 60_000,
+  });
+  connectCooldowns.set(key, {
+    until: now + wait,
+    consecutive,
+    restarts,
+  });
+  state.phase = "cooldown";
+  state.cooldownUntil = now + wait;
+  state.stoppedReason = `连接失败，冷却 ${Math.round(wait / 60_000)} 分钟后自动重启`;
+  // 冷却优先于"自动恢复"排队，避免两套机制同时拉起
+  autoStore.cancel(tokenId);
+  addLog(
+    tokenId,
+    tokenName,
+    `放弃本次重连，冷却 ${Math.round(wait / 60_000)} 分钟后自动重启（第 ${consecutive} 次）`,
+    "warning",
+  );
+}
+
+/**
+ * 清除冷却（手动启动/连接成功/用户取消时）。
+ * @param {string} tokenId 账号 id。
+ * @returns {void}
+ */
+function clearCooldown(tokenId) {
+  connectCooldowns.delete(String(tokenId));
+  const state = runningStates[tokenId];
+  if (state) state.cooldownUntil = 0;
 }
 
 /**
@@ -2322,6 +2537,12 @@ onMounted(() => {
   tickTimer = setInterval(() => {
     tickNow.value = Date.now();
     connectMeta.value = getConnectionBudget().connect;
+    // 任务结束 → 记录恢复时间点，等 postTaskDelay 后再拉起账号（错峰起点）
+    const taskRunning = Boolean(runtimeCoordinator.snapshot().taskRunning);
+    if (prevTaskRunning && !taskRunning)
+      postTaskResumeAt =
+        Date.now() + Math.max(0, postTaskDelaySec.value) * 1000;
+    prevTaskRunning = taskRunning;
     publishPushRuntime();
     handlePushCommands();
   }, 1000);
@@ -2329,7 +2550,10 @@ onMounted(() => {
   // 轮转泵：每 5 秒把空闲额度填满（关闭轮转时 launchQueued 内部直接返回）
   rotationTimer = setInterval(launchQueued, 5000);
   // 自动恢复泵：每 10 秒检查退避到期的失败账号
-  autoRetryTimer = setInterval(maybeAutoRetry, 10_000);
+  autoRetryTimer = setInterval(() => {
+    maybeAutoRetry();
+    maybeCooldownResume();
+  }, 10_000);
 
   // 恢复上次的推关参数（与是否有未结束会话无关）
   const savedSettings = loadPushSettings();
@@ -2354,6 +2578,21 @@ onMounted(() => {
     unlimitedConcurrency.value = savedSettings.unlimitedConcurrency;
   if (typeof savedSettings.autoRecover === "boolean")
     autoRecover.value = savedSettings.autoRecover;
+  if (Number.isFinite(savedSettings.cooldownMinutes))
+    cooldownMinutes.value = Math.min(
+      120,
+      Math.max(1, savedSettings.cooldownMinutes),
+    );
+  if (Number.isFinite(savedSettings.postTaskDelaySec))
+    postTaskDelaySec.value = Math.min(
+      300,
+      Math.max(0, savedSettings.postTaskDelaySec),
+    );
+  if (Number.isFinite(savedSettings.resumeStaggerSec))
+    resumeStaggerSec.value = Math.min(
+      60,
+      Math.max(0, savedSettings.resumeStaggerSec),
+    );
   if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
     rotationMode.value = savedSettings.rotationMode;
   if (Number.isFinite(savedSettings.rotationBattles))
@@ -2421,6 +2660,9 @@ watch(
     maxConsecutiveLoss,
     unlimitedConcurrency,
     autoRecover,
+    cooldownMinutes,
+    postTaskDelaySec,
+    resumeStaggerSec,
     rotationMode,
     rotationBattles,
     rotationMinutes,

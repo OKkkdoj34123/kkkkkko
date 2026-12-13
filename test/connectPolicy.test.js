@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  backoffMs,
+  budgetLeft,
+  CONNECT_DEFAULTS,
+  COOLDOWN_DEFAULTS,
+  cooldownMsFor,
+  POST_TASK_DEFAULTS,
+  resumeAtAfterTask,
+  shouldGiveUp,
+  staggerMs,
+} from "../src/utils/connectPolicy.js";
+
+const fixed = () => 0.5; // 抖动系数恰好 1.0
+
+test("backoff grows exponentially and is capped", () => {
+  const seq = [1, 2, 3, 4, 5, 6, 7].map((n) =>
+    backoffMs(n, { baseMs: 800, maxMs: 8000, rng: fixed }),
+  );
+  assert.deepEqual(seq, [0, 800, 1600, 3200, 6400, 8000, 8000]);
+});
+
+test("backoff jitter stays inside ±20%", () => {
+  const low = backoffMs(3, { baseMs: 1000, maxMs: 8000, rng: () => 0 });
+  const high = backoffMs(3, { baseMs: 1000, maxMs: 8000, rng: () => 1 });
+  assert.equal(low, 1600);
+  assert.equal(high, 2400);
+});
+
+test("give up after the attempt limit", () => {
+  const result = shouldGiveUp({ startedAt: 0, now: 1000, attempts: 10 });
+  assert.equal(result.giveUp, true);
+  assert.match(result.reason, /10 次/);
+});
+
+test("give up when the time budget is exhausted", () => {
+  const result = shouldGiveUp({
+    startedAt: 0,
+    now: CONNECT_DEFAULTS.budgetMs + 1,
+    attempts: 3,
+  });
+  assert.equal(result.giveUp, true);
+  assert.match(result.reason, /预算用尽/);
+});
+
+test("no give up while budget and attempts remain", () => {
+  assert.equal(
+    shouldGiveUp({ startedAt: 0, now: 1000, attempts: 3 }).giveUp,
+    false,
+  );
+});
+
+test("budgetLeft reports remaining time and can go negative", () => {
+  assert.equal(budgetLeft(0, 0, 60_000), 60_000);
+  assert.equal(budgetLeft(0, 70_000, 60_000), -10_000);
+});
+
+test("cooldown doubles from 10 minutes up to 60", () => {
+  const minutes = [1, 2, 3, 4].map((n) => cooldownMsFor(n) / 60_000);
+  assert.deepEqual(minutes, [10, 20, 40, 60]);
+  assert.equal(
+    cooldownMsFor(9) / 60_000,
+    COOLDOWN_DEFAULTS.maxMs / 60_000,
+    "不允许超过上限",
+  );
+});
+
+test("stagger is zero for the first account and grows afterwards", () => {
+  assert.equal(staggerMs(0, { rng: fixed }), 0);
+  const second = staggerMs(1, { staggerMs: 3000, rng: fixed });
+  const fifth = staggerMs(4, { staggerMs: 3000, rng: fixed });
+  assert.equal(second, 3000);
+  assert.equal(fifth, 12_000);
+  assert.ok(
+    staggerMs(2, { staggerMs: 3000, rng: () => 0 }) <
+      staggerMs(2, { staggerMs: 3000, rng: () => 1 }),
+  );
+});
+
+test("post-task resume waits the delay plus per-account stagger", () => {
+  assert.equal(
+    resumeAtAfterTask(1_000_000, 0, { delayMs: 15_000, rng: fixed }),
+    1_015_000,
+  );
+  assert.equal(
+    resumeAtAfterTask(1_000_000, 2, {
+      delayMs: 15_000,
+      staggerMs: POST_TASK_DEFAULTS.staggerMs,
+      rng: fixed,
+    }),
+    1_021_000,
+  );
+});
