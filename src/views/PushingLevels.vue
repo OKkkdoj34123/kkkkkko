@@ -45,6 +45,15 @@
           class="retry-input"
         />
         <span class="retry-label">重连次数</span>
+        <n-button
+          v-if="failedTokenIds.length"
+          size="small"
+          type="warning"
+          secondary
+          @click="retryFailed"
+        >
+          重试失败账号（{{ failedTokenIds.length }}）
+        </n-button>
         <n-popover trigger="click" placement="bottom-end">
           <template #trigger>
             <n-button size="small" quaternary
@@ -538,6 +547,40 @@ function getTorchLabel(state) {
     return `${name} ${formatTorchTime(remaining)}`;
   }
   return "火把 无";
+}
+
+/** 需要用户手动重试的账号（连接失败/异常停止，且不是主动停止）。 */
+const failedTokenIds = computed(() =>
+  selectedTokenIds.value.filter((tokenId) => {
+    const state = runningStates[tokenId];
+    return (
+      state &&
+      !state.running &&
+      !state.userStopped &&
+      Boolean(state.stoppedReason)
+    );
+  }),
+);
+
+/**
+ * 手动批量重试失败账号：清掉失败标记后交给补位泵按额度拉起（错峰）。
+ * @returns {void}
+ */
+function retryFailed() {
+  const targets = failedTokenIds.value;
+  if (!targets.length) return;
+  pushSessionActive = true;
+  targets.forEach((tokenId) => {
+    const state = runningStates[tokenId];
+    if (state) {
+      state.userStopped = false;
+      state.stoppedReason = "";
+      state.stopFlag = false;
+    }
+    // 标记为"让位待恢复"，补位泵按 1.5 秒间隔、受额度约束逐个拉起
+    yieldedTokens.add(String(tokenId));
+  });
+  message.info(`已加入重试队列：${targets.length} 个账号`);
 }
 
 const runningCards = computed(() => {
@@ -1955,6 +1998,9 @@ async function startOne(tokenId) {
     } else {
       releaseConnectionToken(tokenId, "push");
     }
+    // 快照只保留"仍在跑"的账号：停止/失败后立刻回写，
+    // 否则刷新页面会把它当成"上次未结束"自动恢复（违反"失败需手动启动"）。
+    persistPushSession();
     // 槽位归还之后再拉起下一个，否则 canLaunchMore 永远为 false
     if (yielded) launchQueued();
   }
