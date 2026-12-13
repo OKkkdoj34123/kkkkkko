@@ -19,6 +19,10 @@
       </div>
     </div>
 
+    <div v-if="pushRuntime.rotationEnabled" class="bc-rotation">
+      轮转：{{ pushRuntime.rotationLabel }} · 已让出
+      {{ pushRuntime.handoffs }} 次 · 槽位上限由「同时推关 / 全局上限」共同决定
+    </div>
     <n-alert
       v-if="pushRuntime.pauseReason"
       type="warning"
@@ -54,6 +58,12 @@
               token.level > 0 ? `Lv.${token.level}` : "关卡 --"
             }}</span>
             <span class="bc-meta">{{ token.wins }}胜{{ token.losses }}败</span>
+            <span
+              v-if="token.waitMs > 0"
+              class="bc-meta"
+              :title="`累计轮次 ${token.runs}`"
+              >{{ formatWait(token.waitMs) }}</span
+            >
             <n-tag
               size="tiny"
               :type="phaseTagType(token)"
@@ -211,6 +221,7 @@ const PHASE_LABELS = {
   connecting: "连接中",
   reconnecting: "重连中",
   "waiting-window": "等定时任务",
+  "rotation-wait": "等下一轮",
   stopped: "已停止",
   idle: "准备中",
 };
@@ -221,8 +232,9 @@ const PHASE_ORDER = {
   reconnecting: 1,
   "waiting-window": 2,
   "waiting-slot": 3,
-  idle: 4,
-  stopped: 5,
+  "rotation-wait": 4,
+  idle: 5,
+  stopped: 6,
 };
 
 /**
@@ -257,6 +269,19 @@ const sortedPushTokens = computed(() =>
     (a, b) => (PHASE_ORDER[a.phase] ?? 9) - (PHASE_ORDER[b.phase] ?? 9),
   ),
 );
+
+/**
+ * 把等待毫秒格式化成 m/s。
+ * @param {number} ms 毫秒。
+ * @returns {string} 形如 3m12s。
+ */
+const formatWait = (ms) => {
+  const total = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}m${seconds}s`;
+};
 
 const formatTime = (ts) => new Date(ts).toLocaleTimeString();
 const categoryLabel = (value) => LOG_CATEGORY_LABELS[value] || value;
@@ -299,6 +324,15 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.bc-rotation {
+  font-size: 12px;
+  color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
 }
 
 .bc-budget {
@@ -443,6 +477,15 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
 }
 
 @media (max-width: 900px) {
+  .bc-rotation {
+    font-size: 12px;
+    color: #1677ff;
+    background: rgba(22, 119, 255, 0.08);
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+  }
+
   .bc-budget {
     display: flex;
     flex-direction: column;

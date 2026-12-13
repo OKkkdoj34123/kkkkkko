@@ -28,6 +28,44 @@ const budget = {
   waiters: { push: 0, batch: 0 },
 };
 
+// 槽位租约：持有者需定期 touch，超时未续期由看门狗回收，避免交接异常导致槽位永久泄漏
+const SLOT_LEASE_MS = 60_000;
+const WATCHDOG_MS = 15_000;
+/** @type {Array<{owner: string, tokenId: string, at: number, touchedAt: number}>} */
+let leases = [];
+let leakedSlots = 0;
+let watchdogTimer = null;
+
+const dropLease = (owner, tokenId) => {
+  for (let i = leases.length - 1; i >= 0; i -= 1) {
+    const lease = leases[i];
+    if (lease.owner !== owner) continue;
+    if (tokenId && String(lease.tokenId) !== String(tokenId)) continue;
+    leases.splice(i, 1);
+    return true;
+  }
+  return false;
+};
+
+const startWatchdog = () => {
+  if (watchdogTimer || typeof window === "undefined") return;
+  watchdogTimer = setInterval(() => {
+    const now = Date.now();
+    const expired = leases.filter(
+      (lease) => now - lease.touchedAt > SLOT_LEASE_MS,
+    );
+    if (!expired.length) return;
+    for (const lease of expired) {
+      dropLease(lease.owner, lease.tokenId);
+      leakedSlots += 1;
+    }
+    syncUsed();
+    console.warn(
+      `[conn] 回收 ${expired.length} 个超时槽位（持有超过 ${SLOT_LEASE_MS / 1000}s 未续期）`,
+    );
+  }, WATCHDOG_MS);
+};
+
 // 新建 WebSocket 的并发闸门：配额再大，同一时刻也只允许 N 条在握手，
 // 否则服务器侧容易直接超时（表现为"重连 9 次全部 8000ms 未就绪"）。
 const connectGate = { active: 0, max: 2 };
@@ -37,7 +75,10 @@ const normalizeOwner = (owner) => (OWNERS.includes(owner) ? owner : "batch");
 
 const totalUsed = () => budget.used.push + budget.used.batch;
 
-const syncActive = () => {
+/** 用租约重新推导占用数：唯一的真相来源，释放天然幂等。 */
+const syncUsed = () => {
+  budget.used.push = leases.filter((lease) => lease.owner === "push").length;
+  budget.used.batch = leases.filter((lease) => lease.owner === "batch").length;
   connectionQueue.active = totalUsed();
   return connectionQueue.active;
 };
@@ -77,6 +118,8 @@ export function getConnectionBudget() {
     waiters: { ...budget.waiters },
     total: totalUsed(),
     connect: { ...connectGate },
+    leases: leases.length,
+    leaked: leakedSlots,
   };
 }
 
@@ -125,6 +168,8 @@ export function releaseConnectPermit() {
  * @param {number} [initial.globalMax] 全局上限覆盖。
  */
 export function resetConnectionBudget(initial = {}) {
+  leases = [];
+  leakedSlots = 0;
   budget.used = { push: 0, batch: 0 };
   if (initial.used) {
     for (const owner of OWNERS) {
@@ -134,13 +179,25 @@ export function resetConnectionBudget(initial = {}) {
     }
   }
   configureConnectionBudget(initial);
-  syncActive();
+  // 用初始占用造出等量"占位租约"，保证 used 与 leases 一致
+  for (const owner of OWNERS) {
+    for (let i = 0; i < budget.used[owner]; i += 1) {
+      leases.push({
+        owner,
+        tokenId: `seed_${owner}_${i}`,
+        at: Date.now(),
+        touchedAt: Date.now(),
+      });
+    }
+  }
+  syncUsed();
 }
 
 /**
  * 申请一个连接槽位：先看本方配额，再看全局上限。
  * @param {object} [options] 参数。
  * @param {"push"|"batch"} [options.owner] 使用方。
+ * @param {string} [options.tokenId] 账号 id（用于租约与定向释放）。
  * @param {Function} [options.shouldStop] 返回 true 时放弃等待并抛出 interrupted 错误。
  * @param {Function} [options.onWait] 首次进入等待时回调，便于记一次日志。
  * @returns {Promise<number>} 当前总占用数。
@@ -148,6 +205,7 @@ export function resetConnectionBudget(initial = {}) {
  */
 export async function acquireConnectionSlot({
   owner = "batch",
+  tokenId = "",
   shouldStop = () => false,
   onWait,
 } = {}) {
@@ -177,8 +235,14 @@ export async function acquireConnectionSlot({
       const canBorrow = globalLeft && (otherIdle || otherFull);
 
       if (globalLeft && (quotaLeft || canBorrow)) {
-        budget.used[ownerKey] += 1;
-        return syncActive();
+        leases.push({
+          owner: ownerKey,
+          tokenId: tokenId ? String(tokenId) : "",
+          at: Date.now(),
+          touchedAt: Date.now(),
+        });
+        startWatchdog();
+        return syncUsed();
       }
 
       if (!waiting) {
@@ -205,10 +269,35 @@ export async function acquireConnectionSlot({
  * @param {"push"|"batch"} [owner] 使用方。
  * @returns {number} 释放后的总占用数。
  */
-export function releaseConnectionSlot(owner = "batch") {
+export function releaseConnectionSlot(owner = "batch", tokenId = "") {
   const ownerKey = normalizeOwner(owner);
-  if (budget.used[ownerKey] > 0) budget.used[ownerKey] -= 1;
-  return syncActive();
+  // 只有确实存在租约才回收，重复释放是幂等的
+  if (!dropLease(ownerKey, tokenId)) {
+    // 指定了账号但租约不存在（已超时回收/重复释放）→ 幂等返回
+    if (tokenId) return syncUsed();
+    // 未指定账号时按"该 owner 最旧的一条"回收，兼容旧调用
+    const fallback = leases.find((lease) => lease.owner === ownerKey);
+    if (!fallback) return syncUsed();
+    dropLease(ownerKey, fallback.tokenId);
+  }
+  return syncUsed();
+}
+
+/**
+ * 续期槽位租约（战斗中每次循环调用）。
+ * @param {"push"|"batch"} owner 使用方。
+ * @param {string} [tokenId] 账号 id。
+ * @returns {boolean} 是否找到并续期。
+ */
+export function touchConnectionSlot(owner = "batch", tokenId = "") {
+  const ownerKey = normalizeOwner(owner);
+  const lease = leases.find(
+    (item) =>
+      item.owner === ownerKey && (!tokenId || item.tokenId === String(tokenId)),
+  );
+  if (!lease) return false;
+  lease.touchedAt = Date.now();
+  return true;
 }
 
 /**

@@ -34,6 +34,47 @@
           class="retry-input"
         />
         <span class="retry-label">重连次数</span>
+        <n-popover trigger="click" placement="bottom-end">
+          <template #trigger>
+            <n-button size="small" quaternary
+              >轮转：{{ rotationLabel }}</n-button
+            >
+          </template>
+          <div class="rotation-panel">
+            <div class="rotation-row">
+              <span>轮转模式</span>
+              <n-select
+                v-model:value="rotationMode"
+                size="small"
+                style="width: 130px"
+                :options="rotationModeOptions"
+              />
+            </div>
+            <div v-if="rotationMode === 'battles'" class="rotation-row">
+              <span>每片场次</span>
+              <n-input-number
+                v-model:value="rotationBattles"
+                :min="1"
+                :max="100"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div v-if="rotationMode === 'minutes'" class="rotation-row">
+              <span>每片分钟</span>
+              <n-input-number
+                v-model:value="rotationMinutes"
+                :min="1"
+                :max="180"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-tip">
+              让出连接后需重连（约 2–5 秒），建议每片 ≥5 场或 ≥10 分钟。
+            </div>
+          </div>
+        </n-popover>
       </div>
     </div>
 
@@ -349,6 +390,33 @@ const selectedGroupIds = ref([]);
 const searchKeyword = ref("");
 const autoContinue = ref(true);
 const maxConsecutiveLoss = ref(30);
+// 轮转（时间片）配置：关闭时行为与旧版一致
+const rotationMode = ref(ROTATION_MODE.OFF);
+const rotationBattles = ref(5);
+const rotationMinutes = ref(10);
+const rotationModeOptions = [
+  { label: "关闭", value: ROTATION_MODE.OFF },
+  { label: "按场次", value: ROTATION_MODE.BATTLES },
+  { label: "按时长", value: ROTATION_MODE.MINUTES },
+];
+
+const pushScheduler = createAccountScheduler();
+const rotationConfig = computed(() =>
+  normalizeRotationConfig({
+    mode: rotationMode.value,
+    battles: rotationBattles.value,
+    minutes: rotationMinutes.value,
+  }),
+);
+const rotationEnabled = computed(
+  () => rotationConfig.value.mode !== ROTATION_MODE.OFF,
+);
+const rotationLabel = computed(() => {
+  if (!rotationEnabled.value) return "关闭";
+  return rotationConfig.value.mode === ROTATION_MODE.BATTLES
+    ? `${rotationConfig.value.battles} 场/片`
+    : `${rotationConfig.value.minutes} 分/片`;
+});
 const autoScroll = ref(true);
 const onlyErrors = ref(false);
 const logsContainer = ref(null);
@@ -361,6 +429,9 @@ const logFilterTokenId = ref(null);
 // 倒计时刷新（用于火把时间），每秒更新一次显示
 const tickNow = ref(Date.now());
 let tickTimer = null;
+let rotationTimer = null;
+let lastLaunchAt = 0; // 交接节流：避免一批账号同时重连
+let rotationYieldCount = 0;
 
 const torchOptions = [
   { label: "木材火把", value: 1008 },
@@ -620,6 +691,7 @@ function groupChipStyle(group) {
 }
 
 function clearSelection() {
+  pushScheduler.clear();
   clearPushSession();
   Object.keys(runningStates).forEach((tokenId) => {
     stopOne(tokenId);
@@ -661,7 +733,9 @@ function initState(tokenId, tokenName) {
     }),
     paused: false, // 因临近定时任务而暂停推关
     stoppedReason: "", // 熔断/异常终止原因，用于界面留痕
-    phase: "idle", // idle|waiting-slot|waiting-window|connecting|reconnecting|battling|stopped
+    phase: "idle", // idle|waiting-slot|waiting-window|connecting|reconnecting|battling|rotation-wait|stopped
+    userStopped: false, // 用户主动停止，轮转不再自动拉起
+    yielded: false, // 本轮因轮转/任务让出
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -712,6 +786,9 @@ function currentPushSettings() {
     maxConcurrent: maxConcurrent.value,
     reconnectAttempts: reconnectAttempts.value,
     maxConsecutiveLoss: maxConsecutiveLoss.value,
+    rotationMode: rotationMode.value,
+    rotationBattles: rotationBattles.value,
+    rotationMinutes: rotationMinutes.value,
   };
 }
 
@@ -737,6 +814,9 @@ function publishPushRuntime() {
     stoppedReason:
       states.find((state) => state.stoppedReason)?.stoppedReason || "",
     leader: pushLeaderLock.isLeader(),
+    rotationEnabled: rotationEnabled.value,
+    rotationLabel: rotationLabel.value,
+    handoffs: rotationYieldCount,
     tokens: states.map((state) => ({
       id: state.tokenId,
       name: state.tokenName,
@@ -748,6 +828,8 @@ function publishPushRuntime() {
       paused: Boolean(state.paused),
       phase: state.phase || "idle",
       stoppedReason: state.stoppedReason || "",
+      waitMs: pushScheduler.waitMs(state.tokenId),
+      runs: pushScheduler.snapshotOf(state.tokenId).runs,
     })),
   });
 }
@@ -904,6 +986,8 @@ function phaseText(card) {
       return "连接断开，重连中…";
     case "waiting-window":
       return "等待定时任务结束";
+    case "rotation-wait":
+      return "本轮结束，排队等下一轮";
     case "stopped":
       return card.stoppedReason || "已停止";
     default:
@@ -1510,6 +1594,60 @@ async function runOneBattle(tokenId, tokenName) {
  * @param {string} tokenId 账号 id。
  * @returns {Promise<void>}
  */
+/** 当前允许推关占用的槽位上限（任务期间先给任务预留，剩下的才给推关）。 */
+function pushSlotCap() {
+  const b = getConnectionBudget();
+  const snap = runtimeCoordinator.snapshot();
+  const demand = snap.taskRunning?.slotDemand || 0;
+  const reserved = Math.max(0, demand - b.used.batch);
+  return Math.max(0, Math.min(maxConcurrent.value, b.globalMax - reserved));
+}
+
+/** 还有没有余量再拉起一个账号。 */
+function canLaunchMore() {
+  const b = getConnectionBudget();
+  return b.total < b.globalMax && b.used.push < pushSlotCap();
+}
+
+/** 尚未在跑、且不是用户主动停止的候选账号。 */
+function pendingCandidates() {
+  return selectedTokenIds.value.filter((id) => {
+    const st = runningStates[id];
+    return Boolean(getToken(id)) && !st?.running && !st?.userStopped;
+  });
+}
+
+/** 按老化顺序把空闲槽位填满（仅轮转开启时生效）。 */
+function launchQueued() {
+  if (!rotationEnabled.value) return;
+  // 每 1.5 秒最多拉起一个，交接错峰，避免同时握手触发服务器限流
+  if (Date.now() - lastLaunchAt < 1500) return;
+  if (!canLaunchMore()) return;
+  const next = pushScheduler.pickNext(pendingCandidates(), {
+    cooldownMs: rotationConfig.value.cooldownMs,
+  });
+  if (!next) return;
+  lastLaunchAt = Date.now();
+  void startOne(next);
+}
+
+/**
+ * 让出当前时间片：关闭连接、归还槽位，交给排队最久的账号。
+ * @param {object} state 账号状态。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ * @param {string} reason 日志文案。
+ * @returns {void}
+ */
+function yieldForRotation(state, tokenId, tokenName, reason) {
+  if (!state) return;
+  state.yielded = true;
+  state.phase = "rotation-wait";
+  rotationYieldCount += 1;
+  state.stopFlag = true; // 让当前循环退出；finally 里会归还槽位并重新排队
+  addLog(tokenId, tokenName, reason, "info");
+}
+
 async function startOne(tokenId) {
   const tokenName = getTokenName(tokenId);
   if (isRunning(tokenId)) {
@@ -1530,6 +1668,8 @@ async function startOne(tokenId) {
 
   initState(tokenId, tokenName);
   const state = runningStates[tokenId];
+  pushScheduler.register(tokenId);
+  pushScheduler.begin(tokenId);
   persistPushSession();
   addLog(tokenId, tokenName, "开始推图", "success");
 
@@ -1627,6 +1767,16 @@ async function startOne(tokenId) {
 
     while (runningStates[tokenId] && !runningStates[tokenId].stopFlag) {
       const current = runningStates[tokenId];
+      // 定时任务需要槽位时，推关按配额让出
+      if (getConnectionBudget().used.push > pushSlotCap()) {
+        yieldForRotation(
+          current,
+          tokenId,
+          tokenName,
+          "定时任务需要连接，按轮转让出槽位",
+        );
+        break;
+      }
       if (Date.now() - (current.lastTorchFetch || 0) > TORCH_REFRESH_INTERVAL) {
         fetchTorchInfo(tokenId, tokenName, { silent: true }).catch(() => {});
       }
@@ -1636,6 +1786,20 @@ async function startOne(tokenId) {
       if (!runningStates[tokenId] || runningStates[tokenId].stopFlag) break;
       // 因窗口不足而推迟：不算失败、不触发熔断，直接进入下一轮。
       if (result.deferred) continue;
+
+      touchConnectionSlot("push", tokenId);
+      pushScheduler.noteBattle(tokenId);
+      if (pushScheduler.shouldRotate(tokenId, rotationConfig.value)) {
+        yieldForRotation(
+          current,
+          tokenId,
+          tokenName,
+          rotationConfig.value.mode === "battles"
+            ? `已打满 ${rotationConfig.value.battles} 场，按轮转让出连接`
+            : `已推 ${rotationConfig.value.minutes} 分钟，按轮转让出连接`,
+        );
+        break;
+      }
 
       if (!result.success) {
         await sleep(3000);
@@ -1674,6 +1838,9 @@ async function startOne(tokenId) {
       } catch {}
     }
 
+    pushScheduler.end(tokenId);
+    const yielded = Boolean(finalState?.yielded);
+    if (finalState) finalState.yielded = false;
     runtimeCoordinator.markPushEnd();
     persistPushSession();
     const stillRunning = Object.values(runningStates).some(
@@ -1681,15 +1848,24 @@ async function startOne(tokenId) {
     );
     if (!stillRunning) pushLeaderLock.release();
     if (finalState?.ownsSlot) {
-      releaseConnectionSlot("push");
+      releaseConnectionSlot("push", tokenId);
       closeConnectionIfUnused(tokenStore, tokenId, "push");
     } else {
       releaseConnectionToken(tokenId, "push");
     }
+    // 槽位归还之后再拉起下一个，否则 canLaunchMore 永远为 false
+    if (yielded) launchQueued();
   }
 }
 
 async function startSelected() {
+  if (rotationEnabled.value) {
+    // 轮转模式：只拉起额度内的账号，其余按老化顺序排队
+    for (const tokenId of selectedTokenIds.value)
+      pushScheduler.register(tokenId);
+    launchQueued();
+    return;
+  }
   for (const tokenId of selectedTokenIds.value) {
     if (!isRunning(tokenId)) {
       startOne(tokenId);
@@ -1703,11 +1879,12 @@ function stopOne(tokenId) {
   const state = runningStates[tokenId];
   if (state) {
     state.stopFlag = true;
+    state.userStopped = true; // 轮转不再自动拉起该账号
     addLog(tokenId, tokenName, "手动停止推图", "warning");
     // 连接立即释放，让停止操作不必等当前这场战斗结束；
     // 但若批量页/其他页面仍在使用同一连接，则保留。
     if (state.ownsSlot) {
-      releaseConnectionSlot("push");
+      releaseConnectionSlot("push", tokenId);
       state.ownsSlot = false;
     }
     closeConnectionIfUnused(tokenStore, tokenId, "push");
@@ -1803,6 +1980,9 @@ onMounted(() => {
     handlePushCommands();
   }, 1000);
 
+  // 轮转泵：每 5 秒把空闲额度填满（关闭轮转时 launchQueued 内部直接返回）
+  rotationTimer = setInterval(launchQueued, 5000);
+
   // 恢复上次的推关参数（与是否有未结束会话无关）
   const savedSettings = loadPushSettings();
   if (typeof savedSettings.autoContinue === "boolean")
@@ -1821,6 +2001,18 @@ onMounted(() => {
     maxConsecutiveLoss.value = Math.min(
       200,
       Math.max(1, savedSettings.maxConsecutiveLoss),
+    );
+  if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
+    rotationMode.value = savedSettings.rotationMode;
+  if (Number.isFinite(savedSettings.rotationBattles))
+    rotationBattles.value = Math.min(
+      100,
+      Math.max(1, savedSettings.rotationBattles),
+    );
+  if (Number.isFinite(savedSettings.rotationMinutes))
+    rotationMinutes.value = Math.min(
+      180,
+      Math.max(1, savedSettings.rotationMinutes),
     );
 
   // 恢复未结束的推关会话（任务期间刷新/关页后续推）
@@ -1869,7 +2061,15 @@ onMounted(() => {
 
 // 参数变化时落盘，刷新后不用重新调
 watch(
-  [autoContinue, maxConcurrent, reconnectAttempts, maxConsecutiveLoss],
+  [
+    autoContinue,
+    maxConcurrent,
+    reconnectAttempts,
+    maxConsecutiveLoss,
+    rotationMode,
+    rotationBattles,
+    rotationMinutes,
+  ],
   () => {
     savePushSettings(currentPushSettings());
     persistPushSession();
@@ -1880,6 +2080,10 @@ onBeforeUnmount(() => {
   if (tickTimer) {
     clearInterval(tickTimer);
     tickTimer = null;
+  }
+  if (rotationTimer) {
+    clearInterval(rotationTimer);
+    rotationTimer = null;
   }
   Object.values(runningStates).forEach((state) => {
     if (state?.running) {
@@ -2298,5 +2502,28 @@ onBeforeUnmount(() => {
   .log-filter-select {
     width: 100px;
   }
+}
+</style>
+
+<style scoped>
+.rotation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 240px;
+  font-size: 12px;
+}
+
+.rotation-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rotation-tip {
+  color: #86909c;
+  font-size: 11px;
+  line-height: 1.5;
 }
 </style>

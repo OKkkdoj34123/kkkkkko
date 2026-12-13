@@ -10,6 +10,7 @@ import {
   releaseConnectPermit,
   resetConnectionBudget,
   setConnectConcurrency,
+  touchConnectionSlot,
 } from "../src/utils/batch/connectionManager.js";
 
 /**
@@ -166,4 +167,30 @@ test("the connect gate limits simultaneous handshakes", async () => {
   await pending;
   releaseConnectPermit();
   setConnectConcurrency(2);
+});
+
+test("releasing twice is idempotent and does not free another account's slot", async () => {
+  resetConnectionBudget({
+    quotas: { push: 4, batch: 4 },
+    used: { push: 0, batch: 0 },
+  });
+  await acquireConnectionSlot({ owner: "push", tokenId: "A" });
+  await acquireConnectionSlot({ owner: "push", tokenId: "B" });
+  releaseConnectionSlot("push", "A");
+  releaseConnectionSlot("push", "A");
+  const snapshot = getConnectionBudget();
+  assert.equal(snapshot.used.push, 1, "重复释放不应把 B 的槽位一起释放");
+  releaseConnectionSlot("push", "B");
+  assert.equal(getConnectionBudget().used.push, 0);
+});
+
+test("touching a slot keeps it alive, unknown tokens return false", async () => {
+  resetConnectionBudget({
+    quotas: { push: 2, batch: 2 },
+    used: { push: 0, batch: 0 },
+  });
+  await acquireConnectionSlot({ owner: "push", tokenId: "A" });
+  assert.equal(touchConnectionSlot("push", "A"), true);
+  assert.equal(touchConnectionSlot("push", "missing"), false);
+  releaseConnectionSlot("push", "A");
 });

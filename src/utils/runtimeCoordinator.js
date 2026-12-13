@@ -195,14 +195,28 @@ export function createRuntimeCoordinator(options = {}) {
      * 定时任务真正开始执行（此后才阻塞推关）。
      * @param {string} name 任务名。
      * @param {string[]|null} [tokenIds] 该任务涉及的账号；空表示全账号任务。
+     * @param {object} [options] 资源声明。
+     * @param {number} [options.slotDemand] 任务需要占用的连接槽数量。
      */
-    markTaskStart(name, tokenIds) {
+    markTaskStart(name, tokenIds, options = {}) {
       taskWaiting = null;
       taskRunning = {
         name: name || "定时任务",
         startedAt: nowFn(),
         tokenIds: normalizeTokenIds(tokenIds),
+        slotDemand: Math.max(0, Math.floor(Number(options.slotDemand) || 0)),
       };
+      emitIfChanged();
+    },
+
+    /**
+     * 任务进行中调整槽位需求（分批推进、或按剩余批次收缩）。
+     * @param {number} slotDemand 需要的槽位数。
+     * @returns {void}
+     */
+    updateTaskSlotDemand(slotDemand) {
+      if (!taskRunning) return;
+      taskRunning.slotDemand = Math.max(0, Math.floor(Number(slotDemand) || 0));
       emitIfChanged();
     },
 

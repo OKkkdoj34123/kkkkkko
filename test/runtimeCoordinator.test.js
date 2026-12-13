@@ -153,3 +153,21 @@ test("the linkage switch can let pushing ignore scheduled tasks", () => {
   coordinator.setLinkedEnabled(true);
   assert.equal(coordinator.canPush("acc-1", NOW).allowed, false);
 });
+
+test("a running task can declare how many connection slots it needs", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markTaskStart("日常任务", ["acc-1"], { slotDemand: 4 });
+  assert.equal(coordinator.snapshot(NOW).taskRunning.slotDemand, 4);
+  coordinator.updateTaskSlotDemand(2);
+  assert.equal(coordinator.snapshot(NOW).taskRunning.slotDemand, 2);
+  coordinator.markTaskEnd();
+  assert.equal(coordinator.snapshot(NOW).taskRunning, null);
+});
+
+test("slot demand is clamped to a non-negative integer", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  coordinator.markTaskStart("x", null, { slotDemand: -3 });
+  assert.equal(coordinator.snapshot(NOW).taskRunning.slotDemand, 0);
+  coordinator.updateTaskSlotDemand("7");
+  assert.equal(coordinator.snapshot(NOW).taskRunning.slotDemand, 7);
+});

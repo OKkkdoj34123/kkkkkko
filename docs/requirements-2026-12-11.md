@@ -431,3 +431,38 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - 单测 **237 → 243 项通过**（新增：每账号 FIFO 4 项、预算借用 1 项、握手闸门 1 项）。
 - ESLint 0/0、Prettier 通过、默认与子路径构建成功。
+
+## 第十轮：50 账号轮转与定时任务整合
+
+### 需求覆盖
+
+| 编号 | 需求 | 实现 | 位置 |
+| --- | --- | --- | --- |
+| P0-1 | 任务到点推关让出槽位 | 战斗循环每轮检查 `used.push > pushSlotCap()` → `yieldForRotation()`：等当前场次结算后关闭连接、归还槽位；`finally` 归还后再拉起下一个 | `PushingLevels.vue`（`pushSlotCap` / `yieldForRotation` / finally 顺序） |
+| P0-2 | 任务声明槽位需求 | `markTaskStart(name, tokenIds, {slotDemand})`；每批结束后 `updateTaskSlotDemand(剩余)` 收缩，让推关可用空闲槽 | `runtimeCoordinator.js`、`BatchDailyTasks.vue` |
+| P0-3 | 推关轮转 | 新增账号级调度器（老化选号）；按场次/按时长分片；让出后冷却再排队；`startSelected` 只拉起额度内账号，其余排队 | `utils/accountScheduler.js`、`PushingLevels.vue` |
+| P1-1 | 账号级调度（统一） | `pushScheduler` 统一管理"谁先跑、谁等待、等多久"；批量侧仍由连接预算 + 串行队列负责（见下方"未统一"说明） | `accountScheduler.js` |
+| P1-2 | 任务时间片 | 分批任务每批结束后收缩 `slotDemand`，推关可在任务进行中使用空闲槽 | `BatchDailyTasks.vue` |
+| P1-3 | 槽位租约 + 看门狗 | 每次 acquire 生成租约，`touchConnectionSlot` 续期，60s 未续期由 15s 轮询的看门狗回收并记 `leaked`；`used` 改为由租约推导，使释放幂等 | `connectionManager.js` |
+| P2-1 | 交接成本控制 | 交接节流：每 1.5s 最多拉起一个账号；握手闸门 2；`reconnectAttempts` 退避保持 | `PushingLevels.vue`（`lastLaunchAt`） |
+| P2-2 | 可观测性 | 作战台展示轮转模式、让出次数、每号等待时长与累计轮次；账号行按阶段排序 | `BattleConsoleContent.vue`、`runtimeStateCore.js` |
+| P3-1 | 配置与文档 | 推关页"轮转"弹出层（关闭/按场次/按时长 + 数值），随 `pushSettings` 持久化；本文档说明 | `PushingLevels.vue` |
+
+### 行为核对
+
+- 默认 `rotationMode = off`：`startSelected` 走旧路径、`launchQueued` 直接返回，行为与上一版完全一致。
+- 开启轮转后：50 个账号只有"额度内"的账号在跑，其余显示"准备中/等下一轮"，每片结束自动让位。
+- 任务窗口：先让当前战斗结算（不丢结算），再按 `slotDemand` 预留，任务结束 5s 内推关恢复（泵每 5s 一次）。
+- 槽位守恒：全部停止后 `getConnectionBudget().total` 必为 0；重复释放不会误伤他人槽位（单测覆盖）。
+
+### 仍需确认的假设
+
+1. **服务器对重连频率的容忍度未知**：轮转必然增加握手次数，若被限流需把每片调大（≥10 场）或降低并发。
+2. **"保持连接但切换活跃会话"未验证**：若游戏协议允许闲置连接，可省掉重连开销，需抓包确认。
+3. **批量侧未接入 `accountScheduler`**：批次内部的账号顺序仍按选择顺序，没有做老化排序（对日常任务影响较小，因为每号只跑一次）。
+4. **`slotDemand` 以 `maxActive` 近似**：实际瞬时占用可能小于该值，属保守估计。
+
+### 验证
+
+- 单测 **243 → 254 项通过**（新增账号调度器 7 项、槽位租约 2 项、任务槽位声明 2 项）。
+- ESLint 0/0、Prettier 通过、默认与子路径构建成功。

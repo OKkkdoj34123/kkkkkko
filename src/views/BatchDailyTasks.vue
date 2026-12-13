@@ -5295,7 +5295,9 @@ const executeScheduledTask = async (task) => {
         );
       } else if (typeof taskFunction === "function") {
         // 非「日常任务」类型同样占用这些账号，执行期间推关必须让路。
-        runtimeCoordinator.markTaskStart(task.name, scheduledTokenIds);
+        runtimeCoordinator.markTaskStart(task.name, scheduledTokenIds, {
+          slotDemand: Math.max(1, Number(batchSettings.maxActive) || 1),
+        });
         selectedTokens.value = [...scheduledTokenIds];
         // For batch operations, pass isScheduledTask = true
         // 具体的batch任务函数内部会使用ensureConnection管理并行连接
@@ -6677,6 +6679,7 @@ const runBatchSession = async ({
     runtimeCoordinator.markTaskStart(
       label,
       groups ? groups.flatMap((group) => group.items) : ids,
+      { slotDemand: Math.max(1, Number(batchSettings.maxActive) || 1) },
     );
 
   let completedCount = 0;
@@ -6707,6 +6710,15 @@ const runBatchSession = async ({
           tokenStatus.value[id] = "waiting";
         });
         // 每完成 N 个账号插入一次"分批延迟"（按累计数判定，与批次边界无关）。
+        runtimeCoordinator.updateTaskSlotDemand(
+          Math.max(
+            0,
+            Math.min(
+              Number(batchSettings.maxActive) || 1,
+              total - completedCount,
+            ),
+          ),
+        );
         const settled = await Promise.allSettled(
           group.items.map((id) =>
             runDailyForToken(id).then(async (status) => {
