@@ -68,7 +68,28 @@ const startWatchdog = () => {
 
 // 新建 WebSocket 的并发闸门：配额再大，同一时刻也只允许 N 条在握手，
 // 否则服务器侧容易直接超时（表现为"重连 9 次全部 8000ms 未就绪"）。
-const connectGate = { active: 0, max: 2 };
+const connectGate = { active: 0, max: 2, waiters: 0, stalled: 0 };
+// 每个许可的发放时间：超过 20 秒仍未归还视为卡死，强制回收，避免整批账号永远停在"正在连接"
+const PERMIT_MAX_HOLD_MS = 20_000;
+/** @type {number[]} */
+const permitHeldAt = [];
+let permitWatchdog = null;
+
+const startPermitWatchdog = () => {
+  if (permitWatchdog || typeof window === "undefined") return;
+  permitWatchdog = setInterval(() => {
+    const now = Date.now();
+    let recovered = 0;
+    while (permitHeldAt.length && now - permitHeldAt[0] > PERMIT_MAX_HOLD_MS) {
+      permitHeldAt.shift();
+      if (connectGate.active > 0) connectGate.active -= 1;
+      recovered += 1;
+    }
+    if (!recovered) return;
+    connectGate.stalled += recovered;
+    console.warn(`[conn] 回收 ${recovered} 个卡死的握手许可`);
+  }, 10_000);
+};
 const CONNECT_POLL_MS = 200;
 
 const normalizeOwner = (owner) => (OWNERS.includes(owner) ? owner : "batch");
@@ -141,15 +162,24 @@ export function setConnectConcurrency(value) {
  * @returns {Promise<void>} 获得许可后 resolve。
  */
 export async function acquireConnectPermit({ shouldStop = () => false } = {}) {
+  startPermitWatchdog();
+  let waiting = false;
   for (;;) {
     if (shouldStop()) {
+      if (waiting && connectGate.waiters > 0) connectGate.waiters -= 1;
       const error = new Error("任务已停止，取消连接");
       error.interrupted = true;
       throw error;
     }
     if (connectGate.active < connectGate.max) {
       connectGate.active += 1;
+      permitHeldAt.push(Date.now());
+      if (waiting && connectGate.waiters > 0) connectGate.waiters -= 1;
       return;
+    }
+    if (!waiting) {
+      waiting = true;
+      connectGate.waiters += 1;
     }
     await new Promise((r) => setTimeout(r, CONNECT_POLL_MS));
   }
@@ -158,6 +188,7 @@ export async function acquireConnectPermit({ shouldStop = () => false } = {}) {
 /** 释放握手许可。 */
 export function releaseConnectPermit() {
   if (connectGate.active > 0) connectGate.active -= 1;
+  permitHeldAt.shift();
 }
 
 /**
@@ -170,6 +201,10 @@ export function releaseConnectPermit() {
 export function resetConnectionBudget(initial = {}) {
   leases = [];
   leakedSlots = 0;
+  permitHeldAt.length = 0;
+  connectGate.active = 0;
+  connectGate.waiters = 0;
+  connectGate.stalled = 0;
   budget.used = { push: 0, batch: 0 };
   if (initial.used) {
     for (const owner of OWNERS) {

@@ -162,7 +162,22 @@
       </n-tabs>
       <span class="bc-log-cap">每账号最多保留 2000 条，超出按先进先出覆盖</span>
     </div>
-    <div class="bc-logs">
+    <div class="bc-log-toolbar">
+      <n-switch v-model:value="autoScroll" size="small">
+        <template #checked>自动滚动</template>
+        <template #unchecked>已暂停滚动</template>
+      </n-switch>
+      <n-button
+        v-if="!autoScroll"
+        size="tiny"
+        quaternary
+        @click="scrollToBottom"
+      >
+        回到底部
+      </n-button>
+      <span class="bc-log-cap">显示最近 {{ visibleLogs.length }} 条</span>
+    </div>
+    <div ref="logScrollRef" class="bc-logs" @scroll.passive="onLogScroll">
       <div
         v-for="entry in visibleLogs"
         :key="entry.id"
@@ -182,7 +197,14 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { useRouter } from "vue-router";
 import { LOG_CATEGORY_LABELS, logEntries } from "@/stores/logCenter";
 import {
@@ -286,6 +308,65 @@ const formatWait = (ms) => {
   const seconds = total % 60;
   return `${minutes}m${seconds}s`;
 };
+
+// ---- 日志自动滚动 ----
+const LOG_AUTOSCROLL_KEY = "battleConsole.autoScroll";
+const logScrollRef = ref(null);
+const autoScroll = ref(true);
+let autoScrollTouched = false; // 用户手动关过就尊重其选择，不再自动开启
+
+/** 滚到最底部（自动滚动时每来一条日志调用）。 */
+const scrollToBottom = async () => {
+  await nextTick();
+  const el = logScrollRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+};
+
+/** 用户滚动时：接近底部则恢复自动滚动，向上翻则暂停。 */
+const onLogScroll = () => {
+  const el = logScrollRef.value;
+  if (!el) return;
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  if (!atBottom && autoScroll.value) {
+    autoScroll.value = false;
+    autoScrollTouched = true;
+  } else if (atBottom && !autoScroll.value && !autoScrollTouched) {
+    autoScroll.value = true;
+  }
+  saveAutoScroll();
+};
+
+/** 持久化开关（存储不可用时静默降级为本次会话有效）。 */
+const saveAutoScroll = () => {
+  try {
+    localStorage.setItem(LOG_AUTOSCROLL_KEY, String(autoScroll.value));
+  } catch {}
+};
+
+onMounted(() => {
+  try {
+    const saved = localStorage.getItem(LOG_AUTOSCROLL_KEY);
+    if (saved === "false") {
+      autoScroll.value = false;
+      autoScrollTouched = true;
+    }
+  } catch {}
+  scrollToBottom();
+});
+
+watch(autoScroll, (value) => {
+  autoScrollTouched = true;
+  if (value) scrollToBottom();
+  saveAutoScroll();
+});
+
+// 新日志到达（或切换分类）时跟随到底部
+watch(
+  () => visibleLogs.value.at(-1)?.id,
+  () => {
+    if (autoScroll.value) scrollToBottom();
+  },
+);
 
 const formatTime = (ts) => new Date(ts).toLocaleTimeString();
 const categoryLabel = (value) => LOG_CATEGORY_LABELS[value] || value;
@@ -445,6 +526,13 @@ const goBatch = () => router.push("/admin/batch-daily-tasks");
   gap: 4px;
   margin-top: 8px;
   font-size: 12px;
+}
+
+.bc-log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 .bc-logs {

@@ -221,3 +221,39 @@ test("releasing an unknown token id does not corrupt the counter", async () => {
   );
   releaseConnectionSlot("push", "A");
 });
+
+test("queued handshakes are visible and released permits leave no residue", async () => {
+  setConnectConcurrency(1);
+  await acquireConnectPermit();
+  const pending = acquireConnectPermit();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(
+    getConnectionBudget().connect.waiters,
+    1,
+    "排队数应可被界面读到",
+  );
+  releaseConnectPermit();
+  await pending;
+  assert.equal(getConnectionBudget().connect.waiters, 0);
+  assert.equal(getConnectionBudget().connect.active, 1);
+  releaseConnectPermit();
+  assert.equal(getConnectionBudget().connect.active, 0);
+  setConnectConcurrency(2);
+});
+
+test("a cancelled waiter decrements the queue without granting", async () => {
+  setConnectConcurrency(1);
+  await acquireConnectPermit();
+  let stopped = false;
+  const pending = acquireConnectPermit({ shouldStop: () => stopped }).catch(
+    (error) => error,
+  );
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(getConnectionBudget().connect.waiters, 1);
+  stopped = true;
+  const error = await pending;
+  assert.equal(error.interrupted, true);
+  assert.equal(getConnectionBudget().connect.waiters, 0);
+  releaseConnectPermit();
+  setConnectConcurrency(2);
+});

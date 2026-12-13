@@ -365,6 +365,7 @@ import {
   getConnectionBudget,
   releaseConnectionSlot,
   releaseConnectPermit,
+  setConnectConcurrency,
   touchConnectionSlot,
 } from "@/utils/batch/connectionManager";
 import {
@@ -422,6 +423,8 @@ const rotationModeOptions = [
 ];
 
 const pushScheduler = createAccountScheduler();
+// 握手排队情况（每 10 秒刷新一次显示即可）
+const connectMeta = ref({ waiters: 0, active: 0 });
 const rotationConfig = computed(() =>
   normalizeRotationConfig({
     mode: rotationMode.value,
@@ -536,6 +539,8 @@ function getTorchLabel(state) {
 }
 
 const runningCards = computed(() => {
+  // 读取 tickNow 让"已等待 Ns"每秒刷新
+  void tickNow.value;
   const ids = new Set(selectedTokenIds.value);
   Object.values(runningStates).forEach((state) => {
     if (state?.tokenId) ids.add(state.tokenId);
@@ -565,6 +570,7 @@ const runningCards = computed(() => {
         totalTime: state.totalTime || 0,
         lastError: state.lastError || "",
         phase: state.phase || "idle",
+        connectStartedAt: state.connectStartedAt || 0,
         stoppedReason: state.stoppedReason || "",
         torchLabel: getTorchLabel(state),
       };
@@ -761,6 +767,7 @@ function initState(tokenId, tokenName) {
     userStopped: false, // 用户主动停止，轮转不再自动拉起
     yielded: false, // 本轮因轮转/任务让出
     unlimited: false, // 本次会话未参与共享预算（不限并发）
+    connectStartedAt: 0, // 本轮开始建连的时间，用于显示"已等待 Ns"
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -1008,10 +1015,23 @@ function phaseText(card) {
       return `战斗剩余 ${formatDuration(card.countdown)}`;
     case "waiting-slot":
       return "排队等待连接";
-    case "connecting":
-      return "正在连接…";
-    case "reconnecting":
-      return "连接断开，重连中…";
+    case "connecting": {
+      const waited = card.connectStartedAt
+        ? Math.max(0, Math.round((Date.now() - card.connectStartedAt) / 1000))
+        : 0;
+      const queue = connectMeta.value.waiters
+        ? ` · 握手排队 ${connectMeta.value.waiters}`
+        : "";
+      return waited ? `正在连接…（已 ${waited}s${queue}）` : "正在连接…";
+    }
+    case "reconnecting": {
+      const waited = card.connectStartedAt
+        ? Math.max(0, Math.round((Date.now() - card.connectStartedAt) / 1000))
+        : 0;
+      return waited
+        ? `连接断开，重连中…（已 ${waited}s）`
+        : "连接断开，重连中…";
+    }
     case "waiting-window":
       return "等待定时任务结束";
     case "rotation-wait":
@@ -1082,7 +1102,10 @@ async function ensureConnected(tokenId, options = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const state = runningStates[tokenId];
     if (state?.stopFlag) return false;
-    if (state) state.phase = attempt > 1 ? "reconnecting" : "connecting";
+    if (state) {
+      state.phase = attempt > 1 ? "reconnecting" : "connecting";
+      if (!state.connectStartedAt) state.connectStartedAt = Date.now();
+    }
 
     if (attempt > 1) {
       // 指数退避 + ±20% 抖动，避免多账号同时重连打爆服务器
@@ -1118,6 +1141,8 @@ async function ensureConnected(tokenId, options = {}) {
       }
       if (await waitConnected(tokenId, connectWaitMs)) {
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
+        const okState = runningStates[tokenId];
+        if (okState) okState.connectStartedAt = 0;
         return true;
       }
       addLog(
@@ -1141,6 +1166,7 @@ async function ensureConnected(tokenId, options = {}) {
   if (failedState) {
     failedState.phase = "stopped";
     failedState.stoppedReason = `连接失败（重试 ${maxAttempts} 次）`;
+    failedState.connectStartedAt = 0;
     failedState.lastError = "WebSocket 未连接";
   }
   return false;
@@ -1908,6 +1934,8 @@ async function startOne(tokenId) {
  * @returns {Promise<void>} 拉起动作发起后即返回。
  */
 async function launchUnlimited() {
+  // 全量拉起时适度放宽握手并发，但保留错峰，避免 29 条同时握手
+  setConnectConcurrency(3);
   for (const tokenId of selectedTokenIds.value) {
     if (runningStates[tokenId]?.running || runningStates[tokenId]?.userStopped)
       continue;
@@ -1964,6 +1992,7 @@ function stopOne(tokenId) {
 
 function stopSelected() {
   pushSessionActive = false;
+  setConnectConcurrency(2);
   selectedTokenIds.value.forEach((tokenId) => {
     if (isRunning(tokenId)) stopOne(tokenId);
   });
@@ -2048,6 +2077,7 @@ async function useTorchForSelected() {
 onMounted(() => {
   tickTimer = setInterval(() => {
     tickNow.value = Date.now();
+    connectMeta.value = getConnectionBudget().connect;
     publishPushRuntime();
     handlePushCommands();
   }, 1000);
