@@ -510,3 +510,21 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - 单测 **254 → 260 项通过**（新增 importGuard 6 项，其中一项会在导入缺失时给出具体符号名）。
 - ESLint 0/0、Prettier 通过、默认与子路径构建成功。
+
+## 第十二轮：补齐三处"用了但没定义"
+
+| 位置 | 问题 | 修法 |
+| --- | --- | --- |
+| `src/views/TokenImport/TokenImport.vue:1126` | "重新导入"确认框里直接给 `importForm` 赋值，但该对象实际定义在子组件 `ManualTokenForm.vue` 里，父组件根本没有它 → 点确定抛 ReferenceError | 父组件改为维护 `manualPrefill` 并通过 `:prefill` 传入；子组件新增 `prefill` prop + watch，仅在字段为空时回填名称/区服/WS 地址（Token 字符串仍需用户粘贴） |
+| `src/components/cards/GoldRankListPageCard.vue` | `finally` 里恢复 `originalHeight/originalOverflow`，但两个变量从未声明（注释写了"保存原始样式"却没代码） | 在 `try` **之前**声明并保存原样式（放在 try 内会因块级作用域在 finally 不可见） |
+| `src/components/cards/TopClubListPageCard.vue` | 同上 | 同上 |
+
+### 工具
+
+- 新增 `scripts/check-undef.mjs` + `pnpm run lint:undef`：对长期维护的文件单独开启 `no-undef`，
+  绕开 unplugin-auto-import 的噪音；已验证故意插入未定义符号会返回 1。
+- `test/importGuard.test.js` 继续覆盖"工具函数用了没导入"这一类问题。
+
+### 验证
+
+- `pnpm run lint:undef` 通过；`eslint src test scripts` 0/0；单测 **260 项通过**；双 base 构建成功。

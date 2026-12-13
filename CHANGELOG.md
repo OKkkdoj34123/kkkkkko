@@ -1,5 +1,22 @@
 # 更新日志
 
+## [2.0.13] - 2026-12-13
+
+### 🐛 修复三处"用了但没定义"
+
+- **TokenImport 重新导入**：父组件给子组件的 `importForm` 赋值（该对象实际在子组件里），点击确定会抛错；改为 `prefill` prop + watch 回填。
+- **两个俱乐部卡片导出图片**：`finally` 恢复的 `originalHeight/originalOverflow` 从未声明；改为在 `try` 之前保存原始样式。
+
+### 🔧 工具
+
+- 新增 `pnpm run lint:undef`（`scripts/check-undef.mjs`）：对维护中的文件单独开启 `no-undef`，已验证能拦住未定义符号。
+
+### ✅ 验证
+
+`lint:undef` 通过；`eslint src test scripts` 0/0；单测 **260 项通过**；双 base 构建成功。
+
+---
+
 ## [2.0.12] - 2026-12-13
 
 ### 🐛 修复：主线推关整页空白

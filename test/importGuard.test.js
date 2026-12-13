@@ -32,7 +32,9 @@ const readText = (rel) => readFileSync(join(ROOT, rel), "utf8");
 const listSource = (dir) => {
   try {
     return readdirSync(join(ROOT, dir))
-      .filter((name) => /\.(?:js|ts|vue)$/.test(name) && !name.includes(".test."))
+      .filter(
+        (name) => /\.(?:js|ts|vue)$/.test(name) && !name.includes(".test."),
+      )
       .map((name) => join(dir, name));
   } catch {
     return [];

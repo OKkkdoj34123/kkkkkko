@@ -1469,9 +1469,11 @@ const exportToImage = async () => {
     return;
   }
 
-  try {
-    // 保存原始样式
+  // 保存原始样式（finally 里恢复；变量必须在 try 之外，否则 finally 看不到）
+  const originalHeight = exportDom.value.style.height;
+  const originalOverflow = exportDom.value.style.overflow;
 
+  try {
     // 临时调整表格容器高度，确保所有内容可见
     exportDom.value.style.height = "auto";
     exportDom.value.style.overflow = "visible";

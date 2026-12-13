@@ -94,8 +94,13 @@ import {
   NInput,
   useMessage,
 } from "naive-ui";
-import { reactive, ref } from "vue";
+import { reactive, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
+
+// 从外部带入的预填值（例如"重新导入"时沿用名称/区服）
+const props = defineProps({
+  prefill: { type: Object, default: null },
+});
 
 const $emit = defineEmits(["cancel", "ok"]);
 
@@ -113,6 +118,20 @@ const importForm = reactive({
   server: "",
   wsUrl: "",
 });
+
+// 预填只在有值且字段为空时填充，避免覆盖用户已经输入的内容
+watch(
+  () => props.prefill,
+  (value) => {
+    if (!value || typeof value !== "object") return;
+    if (value.name && !importForm.name) importForm.name = String(value.name);
+    if (value.server && !importForm.server)
+      importForm.server = String(value.server);
+    if (value.wsUrl && !importForm.wsUrl)
+      importForm.wsUrl = String(value.wsUrl);
+  },
+  { immediate: true },
+);
 const importRules = {
   name: [
     { required: true, message: "请输入角色名称", trigger: "blur" },

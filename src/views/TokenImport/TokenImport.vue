@@ -76,6 +76,7 @@
         </div>
         <div class="card-body">
           <ManualTokenForm
+            :prefill="manualPrefill"
             @cancel="() => (showImportForm = false)"
             @ok="() => (showImportForm = false)"
             v-if="importMethod === 'manual'"
@@ -815,6 +816,7 @@ const showEditModal = ref(false);
 const editFormRef = ref(null);
 const editingToken = ref(null);
 const importMethod = ref("manual");
+const manualPrefill = ref(null);
 const refreshingTokens = ref(new Set());
 const connectingTokens = ref(new Set());
 // 从localStorage读取上次的视图模式，默认为列表视图
@@ -1123,9 +1125,12 @@ const refreshToken = async (token) => {
         onPositiveClick: () => {
           showImportForm.value = true;
           importMethod.value = "manual";
-          importForm.name = token.name;
-          importForm.server = token.server;
-          importForm.wsUrl = token.wsUrl;
+          // 预填名称/区服/WS 地址（Token 字符串需要用户重新粘贴）
+          manualPrefill.value = {
+            name: token.name || "",
+            server: token.server || "",
+            wsUrl: token.wsUrl || "",
+          };
         },
         onNegativeClick: () => {
           // 断开现有连接
