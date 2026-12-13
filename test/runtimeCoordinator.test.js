@@ -194,3 +194,52 @@ test("an account outside every task has no scoped window", () => {
   assert.equal(coordinator.canPush("B").scopedRemainingMs, 0);
   assert.equal(coordinator.canPush("B").allowed, true);
 });
+
+test("a task without heartbeat is released after the beat timeout", () => {
+  let clock = NOW;
+  const coordinator = createRuntimeCoordinator({
+    now: () => clock,
+    taskBeatTimeoutMs: 60_000,
+  });
+  coordinator.markTaskStart("异常任务", ["A"]);
+  assert.equal(coordinator.canPush("A").allowed, false);
+  clock += 61_000;
+  assert.equal(coordinator.canPush("A").allowed, true, "心跳超时应自动解除");
+  assert.match(coordinator.snapshot().taskExpired.reason, /没有心跳/);
+});
+
+test("a live task keeps blocking push as long as it beats", () => {
+  let clock = NOW;
+  const coordinator = createRuntimeCoordinator({
+    now: () => clock,
+    taskBeatTimeoutMs: 60_000,
+  });
+  coordinator.markTaskStart("长任务", ["A"]);
+  for (let i = 0; i < 10; i += 1) {
+    clock += 50_000;
+    assert.equal(coordinator.markTaskHeartbeat(), true);
+    assert.equal(coordinator.canPush("A").allowed, false, "有心跳不应被解除");
+  }
+  coordinator.markTaskEnd();
+  assert.equal(coordinator.canPush("A").allowed, true);
+});
+
+test("heartbeat does nothing when no task is running", () => {
+  const coordinator = createRuntimeCoordinator({ now: () => NOW });
+  assert.equal(coordinator.markTaskHeartbeat(), false);
+});
+
+test("the absolute task cap still applies even with heartbeats", () => {
+  let clock = NOW;
+  const coordinator = createRuntimeCoordinator({
+    now: () => clock,
+    taskMaxMs: 120_000,
+  });
+  coordinator.markTaskStart("超长任务", ["A"]);
+  clock += 60_000;
+  coordinator.markTaskHeartbeat();
+  clock += 61_000;
+  coordinator.markTaskHeartbeat();
+  assert.equal(coordinator.canPush("A").allowed, true);
+  assert.match(coordinator.snapshot().taskExpired.reason, /执行超过/);
+});

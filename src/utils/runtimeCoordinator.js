@@ -19,6 +19,12 @@ export const RUNTIME_WINDOW = {
 /** 默认提前量：5 分钟。 */
 export const DEFAULT_PAUSE_LEAD_MS = 5 * 60 * 1000;
 
+/** 任务心跳超时：这么久没有心跳视为任务已经死了（页面销毁/异常中止）。 */
+export const TASK_BEAT_TIMEOUT_MS = 3 * 60 * 1000;
+
+/** 任务占用的绝对上限：即使一直有心跳，也不允许超过这个时长。 */
+export const TASK_MAX_MS = 6 * 60 * 60 * 1000;
+
 /**
  * @param {object} [options] 协调配置。
  * @param {number} [options.pauseLeadMs] 提前多少毫秒暂停推关。
@@ -30,6 +36,12 @@ export function createRuntimeCoordinator(options = {}) {
   let pauseLeadMs = Number.isFinite(options.pauseLeadMs)
     ? options.pauseLeadMs
     : DEFAULT_PAUSE_LEAD_MS;
+  const taskBeatTimeoutMs = Number.isFinite(options.taskBeatTimeoutMs)
+    ? options.taskBeatTimeoutMs
+    : TASK_BEAT_TIMEOUT_MS;
+  const taskMaxMs = Number.isFinite(options.taskMaxMs)
+    ? options.taskMaxMs
+    : TASK_MAX_MS;
   const onChange = options.onChange || (() => {});
   const nowFn = options.now || (() => Date.now());
 
@@ -40,7 +52,9 @@ export function createRuntimeCoordinator(options = {}) {
    * @type {Array<{at: number, tokenIds: string[]|null, name: string}>}
    */
   let scheduledScopes = [];
-  let taskRunning = null; // { name, startedAt, tokenIds }
+  let taskRunning = null;
+  /** 最近一次"任务心跳超时/超上限"的自动解除记录（供界面提示）。 */
+  let taskExpired = null; // { name, startedAt, tokenIds }
   let taskWaiting = null; // { name, since } —— 排队/等待中，不阻塞推关
   let pushSessions = 0; // 正在推关的账号数量
   let linkedEnabled = true; // 定时任务与推关是否联动（关闭后推关永不让路）
@@ -108,7 +122,45 @@ export function createRuntimeCoordinator(options = {}) {
     return best;
   };
 
+  /**
+   * 任务心跳：批量页执行期间定期调用，证明"任务还活着"。
+   * 心跳中断（页面销毁/异常）才会触发超时解除，长任务不会被误杀。
+   * @returns {boolean} 是否有正在执行的任务被续期。
+   */
+  const markTaskHeartbeat = () => {
+    if (!taskRunning) return false;
+    taskRunning.lastBeatAt = nowFn();
+    return true;
+  };
+
+  /**
+   * 任务占用是否已失效：心跳超过 3 分钟，或总时长超过 6 小时。
+   * 失效则解除并记录原因，避免异常任务永久冻结推关。
+   * @param {number} now 当前时间。
+   * @returns {boolean} 本次是否发生了自动解除。
+   */
+  const expireTaskIfStale = (now) => {
+    if (!taskRunning) return false;
+    const beatAge =
+      now - (taskRunning.lastBeatAt || taskRunning.startedAt || now);
+    const total = now - (taskRunning.startedAt || now);
+    if (beatAge <= taskBeatTimeoutMs && total <= taskMaxMs) return false;
+    const name = taskRunning.name;
+    taskRunning = null;
+    taskExpired = {
+      name,
+      at: now,
+      reason:
+        beatAge > taskBeatTimeoutMs
+          ? `定时任务「${name}」已 ${Math.round(beatAge / 1000)} 秒没有心跳（可能异常中止），已自动解除暂停`
+          : `定时任务「${name}」执行超过 ${Math.round(taskMaxMs / 60000)} 分钟，已自动解除暂停`,
+    };
+    emitIfChanged();
+    return true;
+  };
+
   const snapshot = (now = nowFn()) => {
+    expireTaskIfStale(now);
     const nextAt = nearestTime();
     const remainingMs = nextAt === null ? null : Math.max(0, nextAt - now);
     const taskBlocked = Boolean(taskRunning);
@@ -117,6 +169,7 @@ export function createRuntimeCoordinator(options = {}) {
       nextTaskAt: nextAt,
       remainingMs,
       taskRunning: taskRunning ? { ...taskRunning } : null,
+      taskExpired: taskExpired ? { ...taskExpired } : null,
       taskWaiting: taskWaiting ? { ...taskWaiting } : null,
       scheduledScopes: scheduledScopes.length,
       pushActive: pushSessions > 0,
@@ -229,6 +282,7 @@ export function createRuntimeCoordinator(options = {}) {
         startedAt: nowFn(),
         tokenIds: normalizeTokenIds(tokenIds),
         slotDemand: Math.max(0, Math.floor(Number(options.slotDemand) || 0)),
+        lastBeatAt: nowFn(),
       };
       emitIfChanged();
     },
@@ -245,6 +299,9 @@ export function createRuntimeCoordinator(options = {}) {
     },
 
     /** 定时任务结束（成功、失败、取消都要调用，否则推关会一直暂停）。 */
+    /** 续期任务心跳（批量页执行期间每 30 秒调用）。 */
+    markTaskHeartbeat,
+
     markTaskEnd() {
       taskRunning = null;
       taskWaiting = null;
@@ -274,6 +331,7 @@ export function createRuntimeCoordinator(options = {}) {
         now = tokenId;
         tokenId = undefined;
       }
+      expireTaskIfStale(now);
       if (!linkedEnabled)
         return {
           allowed: true,

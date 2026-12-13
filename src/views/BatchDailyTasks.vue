@@ -4847,6 +4847,21 @@ const formatCountdownClock = (ms) => {
 };
 
 // 计算最短倒计时任务
+// 任务心跳：只要还在执行就续期，避免"长任务被超时误杀"；
+// 心跳中断（页面销毁/异常）3 分钟后协调器自动解除暂停。
+let taskBeatTimer = null;
+onMounted(() => {
+  taskBeatTimer = setInterval(() => {
+    if (isRunning.value) runtimeCoordinator.markTaskHeartbeat();
+  }, 30_000);
+});
+onBeforeUnmount(() => {
+  if (taskBeatTimer) {
+    clearInterval(taskBeatTimer);
+    taskBeatTimer = null;
+  }
+});
+
 const shortestCountdownTask = computed(() => {
   if (scheduledTasks.value.length === 0) return null;
 
@@ -5018,6 +5033,9 @@ onBeforeUnmount(() => {
   $emit.off("token:refresh:waiting", handleTokenRefreshWaiting);
 
   unregisterTaskExecutor();
+  // 页面销毁 = 任务必然中止：立即解除"任务运行中"，否则被点名账号会一直等待
+  if (runtimeCoordinator.snapshot().taskRunning)
+    runtimeCoordinator.markTaskEnd();
   if (healthCheckInterval) {
     clearInterval(healthCheckInterval);
     healthCheckInterval = null;

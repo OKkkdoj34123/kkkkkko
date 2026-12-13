@@ -457,6 +457,8 @@ let rotationTimer = null;
 let lastLaunchAt = 0; // 交接节流：避免一批账号同时重连
 // 用户是否已显式启动推关：勾选账号/分组只改变"候选集合"，不应自动开跑
 let pushSessionActive = false;
+/** 因让位（轮转 / 定时任务）而退出的账号：任务结束后只恢复这些，不自动重试失败账号。 */
+const yieldedTokens = new Set();
 let rotationYieldCount = 0;
 
 const torchOptions = [
@@ -721,6 +723,7 @@ function groupChipStyle(group) {
 
 function clearSelection() {
   pushSessionActive = false;
+  yieldedTokens.clear();
   pushScheduler.clear();
   clearPushSession();
   Object.keys(runningStates).forEach((tokenId) => {
@@ -1689,25 +1692,26 @@ function canLaunchMore() {
   return b.total < b.globalMax && b.used.push < pushSlotCap();
 }
 
-/** 尚未在跑、且不是用户主动停止的候选账号。 */
-function pendingCandidates() {
-  return selectedTokenIds.value.filter((id) => {
-    const st = runningStates[id];
-    return Boolean(getToken(id)) && !st?.running && !st?.userStopped;
-  });
-}
-
 /** 按老化顺序把空闲槽位填满（仅轮转开启时生效）。 */
 function launchQueued() {
   if (!pushSessionActive) return; // 没点过"开始推图"就不自动拉起账号
-  if (!rotationEnabled.value) return;
-  // 每 1.5 秒最多拉起一个，交接错峰，避免同时握手触发服务器限流
+  // 注意：不再要求"轮转开启"。定时任务到点让出的账号，任务结束后
+  // 即使没开轮转也必须能回到推关；但只恢复"让位退出"的账号，
+  // 不把"连接失败的账号"也自动重试（否则会无限重连）。
   if (Date.now() - lastLaunchAt < 1500) return;
   if (!canLaunchMore()) return;
-  const next = pushScheduler.pickNext(pendingCandidates(), {
-    cooldownMs: rotationConfig.value.cooldownMs,
+  const candidates = [...yieldedTokens].filter((tokenId) => {
+    const state = runningStates[tokenId];
+    return Boolean(getToken(tokenId)) && !state?.running && !state?.userStopped;
   });
+  if (!candidates.length) return;
+  const next = rotationEnabled.value
+    ? pushScheduler.pickNext(candidates, {
+        cooldownMs: rotationConfig.value.cooldownMs,
+      })
+    : candidates[0];
   if (!next) return;
+  yieldedTokens.delete(String(next));
   lastLaunchAt = Date.now();
   void startOne(next);
 }
@@ -1724,6 +1728,7 @@ function yieldForRotation(state, tokenId, tokenName, reason) {
   if (!state) return;
   state.yielded = true;
   state.phase = "rotation-wait";
+  yieldedTokens.add(String(tokenId));
   rotationYieldCount += 1;
   state.stopFlag = true; // 让当前循环退出；finally 里会归还槽位并重新排队
   addLog(tokenId, tokenName, reason, "info");
@@ -1751,6 +1756,7 @@ async function startOne(tokenId) {
   const state = runningStates[tokenId];
   pushScheduler.register(tokenId);
   pushScheduler.begin(tokenId);
+  yieldedTokens.delete(String(tokenId));
   persistPushSession();
   addLog(tokenId, tokenName, "开始推图", "success");
 
@@ -1977,10 +1983,19 @@ async function startSelected() {
     return;
   }
   if (rotationEnabled.value) {
-    // 轮转模式：只拉起额度内的账号，其余按老化顺序排队
+    // 轮转模式：先把额度拉满，其余按老化顺序排队；后续由补位泵换人
     for (const tokenId of selectedTokenIds.value)
       pushScheduler.register(tokenId);
-    launchQueued();
+    for (const tokenId of selectedTokenIds.value) {
+      if (!canLaunchMore()) break;
+      if (
+        runningStates[tokenId]?.running ||
+        runningStates[tokenId]?.userStopped
+      )
+        continue;
+      void startOne(tokenId);
+      await sleep(1500);
+    }
     return;
   }
   for (const tokenId of selectedTokenIds.value) {
@@ -2003,7 +2018,8 @@ function stopOne(tokenId) {
   const state = runningStates[tokenId];
   if (state) {
     state.stopFlag = true;
-    state.userStopped = true; // 轮转不再自动拉起该账号
+    state.userStopped = true; // 轮转/任务结束后都不再自动拉起该账号
+    yieldedTokens.delete(String(tokenId));
     addLog(tokenId, tokenName, "手动停止推图", "warning");
     // 连接立即释放，让停止操作不必等当前这场战斗结束；
     // 但若批量页/其他页面仍在使用同一连接，则保留。
