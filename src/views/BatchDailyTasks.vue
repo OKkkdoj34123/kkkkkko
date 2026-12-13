@@ -5018,6 +5018,9 @@ onBeforeUnmount(() => {
   $emit.off("token:refresh:waiting", handleTokenRefreshWaiting);
 
   unregisterTaskExecutor();
+  // 页面被销毁时任务必然中止：立即解除"任务运行中"，否则推关会一直等待
+  if (runtimeCoordinator.snapshot().taskRunning)
+    runtimeCoordinator.markTaskEnd();
   if (healthCheckInterval) {
     clearInterval(healthCheckInterval);
     healthCheckInterval = null;
