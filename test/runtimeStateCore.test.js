@@ -47,6 +47,8 @@ test("push tokens are normalized and keep numbers finite", () => {
     stoppedReason: "",
     waitMs: 0,
     runs: 0,
+    retryAt: 0,
+    retryAttempt: 0,
   });
   assert.equal(next.tokens[1].id, "acc-2");
   assert.equal(next.tokens[1].level, 0);

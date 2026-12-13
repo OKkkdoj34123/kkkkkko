@@ -272,17 +272,33 @@
             </div>
           </template>
           <template v-else>
-            <div class="waiting-line">等待推图</div>
-            <div class="card-actions">
-              <span class="err-text" :title="card.lastError || '无'">
-                最近错误：{{ card.lastError || "无" }}
-              </span>
-              <n-button
-                size="tiny"
-                type="primary"
-                @click="startSingle(card.tokenId)"
-                >启动</n-button
-              >
+            <div v-if="card.phase === 'retry-wait'">
+              <div class="waiting-line">
+                等待自动重试：{{ retryCountdownText(card) }}（第
+                {{ card.retryAttempt }}/3 次）
+              </div>
+              <div class="card-actions">
+                <span class="err-text" :title="card.lastError || '无'">
+                  最近错误：{{ card.lastError || "无" }}
+                </span>
+                <n-button size="tiny" @click="cancelAutoRetry(card.tokenId)">
+                  取消自动重试
+                </n-button>
+              </div>
+            </div>
+            <div v-else>
+              <div class="waiting-line">等待推图</div>
+              <div class="card-actions">
+                <span class="err-text" :title="card.lastError || '无'">
+                  最近错误：{{ card.lastError || "无" }}
+                </span>
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  @click="startSingle(card.tokenId)"
+                  >启动</n-button
+                >
+              </div>
             </div>
           </template>
         </div>
@@ -368,6 +384,12 @@ import {
   ROTATION_MODE,
 } from "@/utils/accountScheduler";
 import {
+  classifyStop,
+  createAutoRecoverStore,
+  handshakeSuccessRate,
+  shouldAttempt,
+} from "@/utils/autoRecover";
+import {
   acquireConnectionSlot,
   acquireConnectPermit,
   configureConnectionBudget,
@@ -412,6 +434,25 @@ const message = useMessage();
 const maxConcurrent = ref(2);
 // 不限并发：跳过连接槽位闸门，所选账号全部同时推关（默认关闭）
 const unlimitedConcurrency = ref(false);
+// 自动恢复：失败账号按 5/15/45 分钟退避自动重试（默认关闭，只对网络/资源类生效）
+const autoRecover = ref(false);
+const autoStore = createAutoRecoverStore();
+let lastAutoRetryAt = 0;
+// 近 5 分钟握手统计（成功/尝试），用于"全局健康度"门控
+const connectStats = ref({ windowStart: Date.now(), success: 0, total: 0 });
+
+/**
+ * 记录一次握手结果（滚动 5 分钟窗口）。
+ * @param {boolean} ok 是否成功。
+ * @returns {void}
+ */
+function noteConnectStat(ok) {
+  const now = Date.now();
+  if (now - connectStats.value.windowStart > 5 * 60_000)
+    connectStats.value = { windowStart: now, success: 0, total: 0 };
+  connectStats.value.total += 1;
+  if (ok) connectStats.value.success += 1;
+}
 /** 单次断线的最大重连尝试次数（指数退避）。 */
 const reconnectAttempts = ref(5);
 const tokenStore = useTokenStore();
@@ -571,6 +612,7 @@ function retryFailed() {
   if (!targets.length) return;
   pushSessionActive = true;
   targets.forEach((tokenId) => {
+    autoStore.cancel(tokenId);
     const state = runningStates[tokenId];
     if (state) {
       state.userStopped = false;
@@ -616,6 +658,8 @@ const runningCards = computed(() => {
         lastError: state.lastError || "",
         phase: state.phase || "idle",
         connectStartedAt: state.connectStartedAt || 0,
+        retryAt: autoStore.snapshotOf(tokenId)?.dueAt || 0,
+        retryAttempt: (autoStore.snapshotOf(tokenId)?.attempt || 0) + 1,
         stoppedReason: state.stoppedReason || "",
         torchLabel: getTorchLabel(state),
       };
@@ -766,6 +810,7 @@ function groupChipStyle(group) {
 
 function clearSelection() {
   pushSessionActive = false;
+  autoStore.clear();
   yieldedTokens.clear();
   pushScheduler.clear();
   clearPushSession();
@@ -865,6 +910,7 @@ function currentPushSettings() {
     reconnectAttempts: reconnectAttempts.value,
     maxConsecutiveLoss: maxConsecutiveLoss.value,
     unlimitedConcurrency: unlimitedConcurrency.value,
+    autoRecover: autoRecover.value,
     rotationMode: rotationMode.value,
     rotationBattles: rotationBattles.value,
     rotationMinutes: rotationMinutes.value,
@@ -909,6 +955,8 @@ function publishPushRuntime() {
       phase: state.phase || "idle",
       stoppedReason: state.stoppedReason || "",
       waitMs: pushScheduler.waitMs(state.tokenId),
+      retryAt: autoStore.snapshotOf(state.tokenId)?.dueAt || 0,
+      retryAttempt: (autoStore.snapshotOf(state.tokenId)?.attempt || 0) + 1,
       runs: pushScheduler.snapshotOf(state.tokenId).runs,
     })),
   });
@@ -1092,6 +1140,19 @@ function phaseText(card) {
   }
 }
 
+/**
+ * 自动重试倒计时文案（mm:ss）。
+ * @param {object} card 卡片数据。
+ * @returns {string} 文案。
+ */
+function retryCountdownText(card) {
+  if (!card.retryAt) return "排队中";
+  const remain = Math.max(0, card.retryAt - Date.now());
+  const mm = String(Math.floor(remain / 60000)).padStart(2, "0");
+  const ss = String(Math.floor((remain % 60000) / 1000)).padStart(2, "0");
+  return `${mm}:${ss} 后`;
+}
+
 function formatDuration(seconds) {
   const safeSeconds = Math.max(0, Number(seconds) || 0);
   const minutes = Math.floor(safeSeconds / 60);
@@ -1189,6 +1250,7 @@ async function ensureConnected(tokenId, options = {}) {
         releaseConnectPermit();
       }
       if (await waitConnected(tokenId, connectWaitMs)) {
+        noteConnectStat(true);
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         const okState = runningStates[tokenId];
         if (okState) okState.connectStartedAt = 0;
@@ -1205,6 +1267,7 @@ async function ensureConnected(tokenId, options = {}) {
     }
   }
 
+  noteConnectStat(false);
   addLog(
     tokenId,
     tokenName,
@@ -1629,6 +1692,7 @@ async function runOneBattle(tokenId, tokenName) {
       if (success) {
         state.wins += 1;
         state.retries = 0;
+        autoStore.noteSuccess(tokenId);
         state.consecutiveErrors = 0;
         applyLevel(state, nextLevel || state.level + 1, nextBossName);
         addLog(
@@ -1736,6 +1800,64 @@ function canLaunchMore() {
 }
 
 /** 按老化顺序把空闲槽位填满（仅轮转开启时生效）。 */
+/**
+ * 自动恢复泵：每 10 秒检查一次到期项，满足全部门控后只发起**一个**尝试。
+ * 门控：开关、账号状态、任务窗口、全局占用 <80%、握手成功率 ≥90%、每小时 6 次。
+ * @returns {void}
+ */
+function maybeAutoRetry() {
+  if (!autoRecover.value || !pushSessionActive) return;
+  if (Date.now() - lastAutoRetryAt < 20_000) return; // 全局节流：一次只放一个
+  if (!canLaunchMore()) return;
+  const pending = autoStore.pending();
+  if (!pending.length) return;
+
+  const budget = getConnectionBudget();
+  const usageRatio = budget.globalMax > 0 ? budget.total / budget.globalMax : 0;
+  if (usageRatio >= 0.8) return;
+  if (handshakeSuccessRate(connectStats.value) < 0.9) return;
+  if (autoStore.attemptsLastHour() >= 6) return;
+
+  const coordinator = runtimeCoordinator.snapshot();
+  for (const item of pending) {
+    const state = runningStates[item.id];
+    if (!state || state.running || state.userStopped || !getToken(item.id)) {
+      autoStore.cancel(item.id);
+      continue;
+    }
+    const decision = runtimeCoordinator.canPush(item.id);
+    const verdict = shouldAttempt(item, {
+      enabled: true,
+      now: Date.now(),
+      running: state.running,
+      userStopped: state.userStopped,
+      taskBlocked: Boolean(coordinator.taskRunning) || !decision.allowed,
+      usageRatio,
+      handshakeRate: handshakeSuccessRate(connectStats.value),
+      attemptsLastHour: autoStore.attemptsLastHour(),
+    });
+    if (!verdict.ok) continue;
+
+    lastAutoRetryAt = Date.now();
+    state.stopFlag = false;
+    state.stoppedReason = "";
+    state.userStopped = false;
+    state.phase = "connecting";
+    const queued = autoStore.snapshotOf(item.id);
+    autoStore.noteAttempt(item.id);
+    addLog(
+      item.id,
+      state.tokenName || item.id,
+      `自动恢复：第 ${(queued?.attempt ?? 0) + 1} 次尝试开始`,
+      "warning",
+    );
+    void startOne(item.id, { auto: true });
+    return; // 一次只放一个，避免批量重连
+  }
+}
+
+let autoRetryTimer = null;
+
 function launchQueued() {
   if (!pushSessionActive) return; // 没点过"开始推图"就不自动拉起账号
   // 注意：不再要求"轮转开启"。定时任务到点让出的账号，任务结束后
@@ -1777,7 +1899,7 @@ function yieldForRotation(state, tokenId, tokenName, reason) {
   addLog(tokenId, tokenName, reason, "info");
 }
 
-async function startOne(tokenId) {
+async function startOne(tokenId, options = {}) {
   const tokenName = getTokenName(tokenId);
   if (isRunning(tokenId)) {
     addLog(tokenId, tokenName, "该账号已在推图中", "warning");
@@ -1849,7 +1971,9 @@ async function startOne(tokenId) {
 
     if (
       !(await ensureConnected(tokenId, {
-        maxAttempts: reconnectAttempts.value,
+        // 自动尝试必须便宜：只试 1 次、等 5 秒，失败就退回退避队列
+        maxAttempts: options.auto ? 1 : reconnectAttempts.value,
+        connectWaitMs: options.auto ? 5000 : 8000,
       }))
     ) {
       state.lastError = "WebSocket 未连接";
@@ -1998,6 +2122,25 @@ async function startOne(tokenId) {
     } else {
       releaseConnectionToken(tokenId, "push");
     }
+    // 失败归类：只有"网络/资源"类才进自动恢复队列；
+    // 用户手动停止、让位退出、鉴权/熔断/业务错误都不排队。
+    if (finalState?.stoppedReason && !finalState.userStopped && !yielded) {
+      const verdict = classifyStop({ reason: finalState.stoppedReason });
+      finalState.lastStop = { ...verdict, at: Date.now() };
+      // 开关关闭时不排队：以后开启也只对"之后发生的失败"生效，不会突然重试旧故障
+      if (verdict.autoAllowed && autoRecover.value) {
+        const queued = autoStore.schedule(tokenId, verdict);
+        if (queued.scheduled) {
+          finalState.phase = "retry-wait";
+          addLog(
+            tokenId,
+            tokenName,
+            `${verdict.label}，${Math.round((queued.dueAt - Date.now()) / 60000)} 分钟后自动重试`,
+            "info",
+          );
+        }
+      }
+    }
     // 快照只保留"仍在跑"的账号：停止/失败后立刻回写，
     // 否则刷新页面会把它当成"上次未结束"自动恢复（违反"失败需手动启动"）。
     persistPushSession();
@@ -2055,8 +2198,21 @@ async function startSelected() {
 /** 单号启动（卡片按钮）：同样视为本轮会话已开始，轮转才会补位。 */
 function startSingle(tokenId) {
   pushSessionActive = true;
+  autoStore.cancel(tokenId);
   pushScheduler.register(tokenId);
   void startOne(tokenId);
+}
+
+/**
+ * 取消某个账号的自动恢复排队（它保持"已停止"，需要时再手动启动）。
+ * @param {string} tokenId 账号 id。
+ * @returns {void}
+ */
+function cancelAutoRetry(tokenId) {
+  autoStore.cancel(tokenId);
+  const state = runningStates[tokenId];
+  if (state) state.phase = "stopped";
+  addLog(tokenId, getTokenName(tokenId), "已取消自动恢复", "info");
 }
 
 function stopOne(tokenId) {
@@ -2065,6 +2221,7 @@ function stopOne(tokenId) {
   if (state) {
     state.stopFlag = true;
     state.userStopped = true; // 轮转/任务结束后都不再自动拉起该账号
+    autoStore.cancel(tokenId); // 手动停止同时取消"自动恢复"排队
     yieldedTokens.delete(String(tokenId));
     addLog(tokenId, tokenName, "手动停止推图", "warning");
     // 连接立即释放，让停止操作不必等当前这场战斗结束；
@@ -2171,6 +2328,8 @@ onMounted(() => {
 
   // 轮转泵：每 5 秒把空闲额度填满（关闭轮转时 launchQueued 内部直接返回）
   rotationTimer = setInterval(launchQueued, 5000);
+  // 自动恢复泵：每 10 秒检查退避到期的失败账号
+  autoRetryTimer = setInterval(maybeAutoRetry, 10_000);
 
   // 恢复上次的推关参数（与是否有未结束会话无关）
   const savedSettings = loadPushSettings();
@@ -2193,6 +2352,8 @@ onMounted(() => {
     );
   if (typeof savedSettings.unlimitedConcurrency === "boolean")
     unlimitedConcurrency.value = savedSettings.unlimitedConcurrency;
+  if (typeof savedSettings.autoRecover === "boolean")
+    autoRecover.value = savedSettings.autoRecover;
   if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
     rotationMode.value = savedSettings.rotationMode;
   if (Number.isFinite(savedSettings.rotationBattles))
@@ -2259,6 +2420,7 @@ watch(
     reconnectAttempts,
     maxConsecutiveLoss,
     unlimitedConcurrency,
+    autoRecover,
     rotationMode,
     rotationBattles,
     rotationMinutes,
@@ -2277,6 +2439,10 @@ onBeforeUnmount(() => {
   if (rotationTimer) {
     clearInterval(rotationTimer);
     rotationTimer = null;
+  }
+  if (autoRetryTimer) {
+    clearInterval(autoRetryTimer);
+    autoRetryTimer = null;
   }
   Object.values(runningStates).forEach((state) => {
     if (state?.running) {

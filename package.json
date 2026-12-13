@@ -10,9 +10,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "eslint src render-backend test public/game/multi-game-storage-bridge.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0",
+    "lint": "node --stack-size=8000 ./node_modules/eslint/bin/eslint.js src render-backend test public/game/multi-game-storage-bridge.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0",
     "format": "prettier --write \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"render-backend/**/*.{js,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,diagnose_require.js}\"",
-    "lint:fix": "eslint src render-backend test public/game/multi-game-storage-bridge.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0 --fix",
+    "lint:fix": "node --stack-size=8000 ./node_modules/eslint/bin/eslint.js src render-backend test public/game/multi-game-storage-bridge.js public/game/diagnose_require.js vite.config.js worker.js eslint.config.mjs uno.config.ts --max-warnings 0 --fix",
     "format:check": "prettier --check \"src/**/*.{js,ts,tsx,vue,css,scss,json}\" \"render-backend/**/*.{js,json}\" \"test/**/*.js\" \"*.{js,mjs,ts,json,html}\" \"public/game/{index.html,multi-game.html,multi-game-storage-bridge.js,diagnose_require.js}\"",
     "test": "node --test test/*.test.js",
     "lint:undef": "node scripts/check-undef.mjs"

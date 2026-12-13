@@ -20,14 +20,13 @@ const FILES = [
 ];
 
 const rule = JSON.stringify({ "no-undef": "error" });
-// Windows 下 npx 是 .cmd，必须经 shell 调用；shell 下参数用引号包裹避免被拆开
-const isWin = process.platform === "win32";
+// 直接调用本地 eslint（不经 npx）：与 package.json 的 lint 一致提高栈上限，
+// 否则体积较大的单文件组件会让 ESLint 默认栈溢出（与本检查无关）。
+const eslintBin = "node_modules/eslint/bin/eslint.js";
 const result = spawnSync(
-  isWin
-    ? `npx eslint --rule "${rule.replace(/"/g, '\\"')}" ${FILES.join(" ")}`
-    : "npx",
-  isWin ? [] : ["eslint", "--rule", rule, ...FILES],
-  { stdio: "inherit", shell: isWin },
+  process.execPath,
+  ["--stack-size=8000", eslintBin, "--rule", rule, ...FILES],
+  { stdio: "inherit" },
 );
 
 if (result.error) {

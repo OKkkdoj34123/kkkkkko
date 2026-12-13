@@ -807,3 +807,33 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 ### 验证
 
 - 单测 270 通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+## 第二十二轮：失败账号自动恢复（策略层 → 页面接入）
+
+### 第一次提交（策略层，无行为变化）
+
+`src/utils/autoRecover.js` + `test/autoRecover.test.js`：分类、退避、门控、队列、统计。
+
+### 第二次提交（页面接入）
+
+| 能力 | 实现 |
+| --- | --- |
+| 开关 | 推关页「自动恢复」switch，默认**关闭**，随 `pushSettings` 持久化 |
+| 失败归类 | `runOneBattle` 的 `finally`：`classifyStop(stoppedReason)`；`userStopped`/`yielded`/熔断/鉴权/业务一律不排队 |
+| 排队 | 仅开关开启时 `autoStore.schedule`，卡片进入 `retry-wait`，日志一行“x 分钟后自动重试” |
+| 自动尝试 | 每 10 秒 `maybeAutoRetry()`：全局 20 秒节流 → 额度 → 占用 <80% → 握手成功率 ≥90% → 任务窗口 → 单账号 3 次/全局 6 次/小时；**一次只放一个** |
+| 廉价探测 | 自动尝试走 `startOne(id,{auto:true})`：重连 **1 次**、等 **5 秒**（正常是 5 次/8 秒） |
+| 恢复/取消 | 战斗胜利即 `noteSuccess` 清零；卡片「取消自动重试」、手动「启动/重试失败」都会 `cancel` |
+| 展示 | 卡片“等待自动重试 04:32 后（第 2/3 次）”；作战台 phase「等待自动重试」 |
+| 健康度 | 近 5 分钟握手成功/尝试滚动统计（`noteConnectStat`） |
+
+### 工程备注
+
+- 该单文件组件（≈2900 行）会让 ESLint 默认栈溢出（`RangeError: Maximum call stack size exceeded`，
+  与代码正确性无关）。`lint`/`lint:fix`/`lint:undef` 改为以 `--stack-size=8000` 运行，
+  规则与退出码不变。
+- 开关关闭时：失败账号照旧“已停止”，不排队、不自动重试（与上一版行为一致）。
+
+### 验证
+
+- 单测 **286 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。

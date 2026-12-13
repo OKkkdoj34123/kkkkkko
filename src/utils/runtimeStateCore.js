@@ -117,6 +117,8 @@ export function mergePushState(base, patch = {}, now = Date.now()) {
         stoppedReason: String(token.stoppedReason || ""),
         waitMs: numeric(token.waitMs),
         runs: numeric(token.runs),
+        retryAt: numeric(token.retryAt),
+        retryAttempt: numeric(token.retryAttempt),
       }))
     : base.tokens;
   return {

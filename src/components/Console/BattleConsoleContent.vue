@@ -248,6 +248,7 @@ const PHASE_LABELS = {
   reconnecting: "重连中",
   "waiting-window": "等定时任务",
   "rotation-wait": "等下一轮",
+  "retry-wait": "等待自动重试",
   stopped: "已停止",
   idle: "准备中",
 };
