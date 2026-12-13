@@ -194,3 +194,30 @@ test("touching a slot keeps it alive, unknown tokens return false", async () => 
   assert.equal(touchConnectionSlot("push", "missing"), false);
   releaseConnectionSlot("push", "A");
 });
+
+test("a slot acquired with a token id is released by the same id", async () => {
+  resetConnectionBudget({
+    quotas: { push: 2, batch: 2 },
+    used: { push: 0, batch: 0 },
+  });
+  resetConnectionBudget({ quotas: { push: 2, batch: 2 } });
+  await acquireConnectionSlot({ owner: "push", tokenId: "A" });
+  await acquireConnectionSlot({ owner: "push", tokenId: "B" });
+  assert.equal(getConnectionBudget().used.push, 2);
+  releaseConnectionSlot("push", "A");
+  assert.equal(getConnectionBudget().used.push, 1, "按账号释放只应减少一格");
+  releaseConnectionSlot("push", "B");
+  assert.equal(getConnectionBudget().used.push, 0);
+});
+
+test("releasing an unknown token id does not corrupt the counter", async () => {
+  resetConnectionBudget({ quotas: { push: 2, batch: 2 } });
+  await acquireConnectionSlot({ owner: "push", tokenId: "A" });
+  releaseConnectionSlot("push", "ghost");
+  assert.equal(
+    getConnectionBudget().used.push,
+    1,
+    "未知账号释放应幂等无副作用",
+  );
+  releaseConnectionSlot("push", "A");
+});

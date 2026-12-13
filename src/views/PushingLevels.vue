@@ -1465,7 +1465,8 @@ async function runOneBattle(tokenId, tokenName) {
       Math.ceil((battleTime * 1000 - (Date.now() - startedAt)) / 1000),
     );
 
-    // 心跳同时用于保活
+    // 心跳同时用于保活；每 10 秒续租一次槽位（长战斗会持续数分钟）
+    if (tick % 10 === 0) touchConnectionSlot("push", tokenId);
     if (tick % 25 === 0) {
       try {
         tokenStore.sendMessage(tokenId, "heart_beat");
@@ -1689,6 +1690,7 @@ async function startOne(tokenId) {
     state.phase = "waiting-slot";
     await acquireConnectionSlot({
       owner: "push",
+      tokenId,
       shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
       onWait: ({ reason, budget }) =>
         addLog(

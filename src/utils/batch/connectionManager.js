@@ -29,7 +29,7 @@ const budget = {
 };
 
 // 槽位租约：持有者需定期 touch，超时未续期由看门狗回收，避免交接异常导致槽位永久泄漏
-const SLOT_LEASE_MS = 60_000;
+const SLOT_LEASE_MS = 300_000;
 const WATCHDOG_MS = 15_000;
 /** @type {Array<{owner: string, tokenId: string, at: number, touchedAt: number}>} */
 let leases = [];
