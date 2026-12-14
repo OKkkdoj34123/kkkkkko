@@ -472,6 +472,7 @@ import {
   CONNECT_DEFAULTS,
   COOLDOWN_DEFAULTS,
   cooldownMsFor,
+  phaseAfterConnect,
 } from "@/utils/connectPolicy";
 import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
@@ -1307,6 +1308,11 @@ async function ensureConnected(tokenId, options = {}) {
     addLog(tokenId, tokenName, "重连失败：未找到账号数据", "error");
     return false;
   }
+  // 定时任务正在使用该账号时不要抢连接：否则两边互相替换 socket
+  if (runtimeCoordinator.canPush(tokenId).window === "task") {
+    addLog(tokenId, tokenName, "定时任务正在使用该账号，暂不重连", "info");
+    return false;
+  }
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const state = runningStates[tokenId];
@@ -1362,7 +1368,16 @@ async function ensureConnected(tokenId, options = {}) {
         noteConnectStat(true);
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         const okState = runningStates[tokenId];
-        if (okState) okState.connectStartedAt = 0;
+        if (okState) {
+          okState.connectStartedAt = 0;
+          // 关键：连接成功必须离开 connecting/reconnecting，
+          // 否则日志已成功、卡片仍停在"正在连接"。
+          okState.phase = phaseAfterConnect({
+            countdown: okState.countdown,
+            stopFlag: okState.stopFlag,
+            userStopped: okState.userStopped,
+          });
+        }
         connectCooldowns.delete(String(tokenId));
         return true;
       }
@@ -1620,6 +1635,18 @@ async function runOneBattle(tokenId, tokenName) {
   const state = runningStates[tokenId];
   if (!state || state.stopFlag) return { stopped: true };
 
+  // 任务已开始并包含本账号：先把连接让给任务（关 socket + 还槽位）。
+  // 只暂停不释放，任务建连时会把我们顶下线（服务器 200350）。
+  if (runtimeCoordinator.canPush(tokenId).window === "task") {
+    yieldForRotation(
+      state,
+      tokenId,
+      tokenName,
+      "定时任务需要该账号，让出连接（任务结束后自动恢复）",
+    );
+    return { stopped: true };
+  }
+
   // 分时复用：临近/正在执行定时任务时先暂停，任务结束后自动继续。
   if (!(await waitForPushWindow(state, tokenId, tokenName)))
     return { stopped: true };
@@ -1776,6 +1803,7 @@ async function runOneBattle(tokenId, tokenName) {
         return { success: false, error: state.lastError };
       }
       addLog(tokenId, tokenName, "重连成功，继续本场战斗", "success");
+      state.phase = "battling";
       // 重新对齐倒计时，避免把重连耗时算进战斗等待
       state.countdown = Math.max(
         1,
@@ -2023,7 +2051,10 @@ function launchQueued() {
   if (!canLaunchMore()) return;
   const candidates = [...yieldedTokens].filter((tokenId) => {
     const state = runningStates[tokenId];
-    return Boolean(getToken(tokenId)) && !state?.running && !state?.userStopped;
+    if (!getToken(tokenId) || state?.running || state?.userStopped)
+      return false;
+    // 任务窗口内不拉起：等任务结束再恢复
+    return runtimeCoordinator.canPush(tokenId).allowed;
   });
   if (!candidates.length) return;
   const next = rotationEnabled.value

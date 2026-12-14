@@ -6,10 +6,30 @@
  * is polled while waiting, so a stopped batch can never block on a full queue.
  */
 
+import { listConnectionOwners } from "../connectionLifecycle.js";
+
 // 全局连接占用（展示用，等于 push + batch 之和）
 export const connectionQueue = { active: 0 };
 
 const SLOT_POLL_MS = 500;
+/** 任务建连前最多等推关释放该账号的时间。 */
+const PUSH_RELEASE_WAIT_MS = 15_000;
+
+/**
+ * 等推关把某个账号的连接让出来（推关在任务窗口会主动 yield）。
+ * 不让出就硬连，会把推关的 socket 顶掉，服务器返回 200350 之类的错误。
+ * @param {string} tokenId 账号 id。
+ * @param {number} [timeoutMs] 最长等待。
+ * @returns {Promise<boolean>} 是否已释放（超时返回 false，调用方可继续但会记录告警）。
+ */
+async function waitForPushRelease(tokenId, timeoutMs = PUSH_RELEASE_WAIT_MS) {
+  const start = Date.now();
+  for (;;) {
+    if (!listConnectionOwners(tokenId).includes("push")) return true;
+    if (Date.now() - start >= timeoutMs) return false;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+}
 const CONNECTION_POLL_MS = 500;
 const OWNERS = ["push", "batch"];
 
@@ -426,6 +446,14 @@ export function createConnectionManager({
     let connected = status === "connected";
 
     if (!connected) {
+      // 推关在任务窗口会主动让出；这里再等最多 15 秒，避免两边互相顶 socket
+      const released = await waitForPushRelease(tokenId);
+      if (!released)
+        log(
+          "推关仍占用该账号（已等 15s），继续连接可能触发服务器 200350",
+          "warning",
+        );
+
       // 等待连接槽位，限制并发连接数
       await waitForConnectionSlot();
       onSlotChange?.(true);
@@ -499,7 +527,23 @@ export function createConnectionManager({
         tokenStore.setBattleVersion(res.battleData.version);
       }
     } catch (e) {
-      log(`初始化数据失败: ${e.message}`, "warning");
+      // 常见于"该账号上一场战斗尚未结算"（如推关正在打），等 1.5s 再试一次
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        const retry = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "fight_startlevel",
+          {},
+          5000,
+        );
+        if (retry?.battleData?.version)
+          tokenStore.setBattleVersion(retry.battleData.version);
+      } catch (retryError) {
+        log(
+          `初始化数据失败: ${retryError.message}（若该账号正在推关战斗中，属正常的会话冲突）`,
+          "warning",
+        );
+      }
     }
 
     return true;

@@ -5,11 +5,12 @@ import vm from "node:vm";
 import ts from "typescript";
 import { loadModule } from "./helpers/loadModule.js";
 
-const connectionModule = await loadModule(
-  new URL("../src/utils/batch/connectionManager.js", import.meta.url),
-);
 const lifecycleModule = await loadModule(
   new URL("../src/utils/connectionLifecycle.js", import.meta.url),
+);
+const connectionModule = await loadModule(
+  new URL("../src/utils/batch/connectionManager.js", import.meta.url),
+  { "../connectionLifecycle.js": lifecycleModule },
 );
 
 const component = await readFile(

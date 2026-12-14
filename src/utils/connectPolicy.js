@@ -131,3 +131,19 @@ export function resumeAtAfterTask(taskEndedAt, index = 0, options = {}) {
     : POST_TASK_DEFAULTS.delayMs;
   return Number(taskEndedAt || 0) + delay + staggerMs(index, options);
 }
+
+/**
+ * 连接成功后应恢复的阶段：战斗中回"battling"，否则回"idle"。
+ * 修复"日志已连接成功、卡片仍显示正在连接"。
+ * @param {object} [input] 输入。
+ * @param {number} [input.countdown] 剩余倒计时（>0 表示本场仍在进行）。
+ * @param {boolean} [input.stopFlag] 是否已被停止。
+ * @param {boolean} [input.userStopped] 是否用户主动停止。
+ * @returns {"battling"|"idle"|"stopped"} 阶段。
+ */
+export function phaseAfterConnect(input = {}) {
+  if (input.userStopped) return "stopped";
+  if (input.stopFlag) return "stopped";
+  if (Number(input.countdown) > 0) return "battling";
+  return "idle";
+}

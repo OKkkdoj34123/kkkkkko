@@ -6,6 +6,7 @@ import {
   CONNECT_DEFAULTS,
   COOLDOWN_DEFAULTS,
   cooldownMsFor,
+  phaseAfterConnect,
   POST_TASK_DEFAULTS,
   resumeAtAfterTask,
   shouldGiveUp,
@@ -91,4 +92,11 @@ test("post-task resume waits the delay plus per-account stagger", () => {
     }),
     1_021_000,
   );
+});
+
+test("phase restores to battling after a mid-battle reconnect", () => {
+  assert.equal(phaseAfterConnect({ countdown: 42 }), "battling");
+  assert.equal(phaseAfterConnect({ countdown: 0 }), "idle");
+  assert.equal(phaseAfterConnect({ countdown: 42, stopFlag: true }), "stopped");
+  assert.equal(phaseAfterConnect({ userStopped: true }), "stopped");
 });

@@ -878,3 +878,33 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - 单测 286 → **295 项通过**（新增 connectPolicy 9 项：退避、预算、放弃、冷却翻倍、错峰、任务后时间点）。
 - ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+## 第二十四轮：连接成功仍显示"正在连接" / 定时任务与推关抢 socket
+
+### 一、"连接成功但卡片仍在正在连接"
+
+- **根因**：`ensureConnected` 成功时只清了 `connectStartedAt` 与冷却，
+  **没有把 `phase` 从 connecting/reconnecting 改回去**。战斗计时循环每 5 秒做一次
+  连接检查，一旦短暂断线就把 phase 置为 reconnecting；重连成功后 phase 永久停在
+  reconnecting（卡片文案"正在连接/重连中"），而实际倒计时仍在走、日志也显示成功。
+- **修复**：新增 `phaseAfterConnect({countdown, stopFlag, userStopped})`：
+  倒计时 >0 → `battling`，否则 `idle`，停止态 → `stopped`；
+  `ensureConnected` 成功与"重连成功，继续本场战斗"两处都调用它。
+
+### 二、定时任务是否会遗漏个人账号
+
+**不会漏选**：任务名单来自任务配置（`tokenIds`/分组），推关侧的所有改动
+（让位、轮转、冷却、自动恢复）只影响"推关是否占用连接"，**没有任何过滤任务名单的代码**。
+
+**但会"漏执行/失败"**（本次修复的三条）：
+
+| 现象 | 原因 | 修复 |
+| --- | --- | --- |
+| 任务日志 `初始化数据失败：200350`、随后该账号步骤失败 | 任务建连时推关仍持有同一 socket，双方互相替换；`fight_startlevel` 因上一场未结算而报错 | 推关在 `canPush().window === 'task'` 时**主动 yield**（关 socket + 还槽位）；`ensureConnected` 在任务窗口内**拒绝重连**；任务建连前最多等 15 秒推关释放 |
+| 任务开始瞬间多账号同时建连 | 推关恢复与任务建连撞在一起 | 任务后延迟 15s + 3s 错峰（上一轮）；补位泵跳过 `canPush().allowed === false` 的账号 |
+| 任务步骤失败即放弃 | `fight_startlevel` 只试一次 | 失败后等 1.5s 重试一次，日志明确提示"若该账号正在推关战斗中，属正常的会话冲突" |
+
+### 验证
+
+- 单测 295 → **296 项通过**（新增 `phaseAfterConnect` 用例）；
+- ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
