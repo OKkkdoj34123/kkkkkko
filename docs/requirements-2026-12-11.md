@@ -948,3 +948,24 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
 - 现场验证：日志中同一秒的连接尝试应 ≤1 条；`连接超时` 应显著减少；
   若仍有，调大启动间隔至 3–5 秒。
+
+## 第二十六轮：失败判定修正（单元一）与营地挑战策略（单元二）
+
+### 单元一（提交 6aba210，可独立回滚）
+
+| 问题 | 修复 |
+| --- | --- |
+| 任务占用被当成连接失败（日志：暂不重连 → 冷却 10 分钟 → 0胜0败耗时 1s） | `ensureConnected` 返回 false 后再看 `canPush()`：被任务挡住则 `phase=waiting-window`、清 `stoppedReason`、加入 `yieldedTokens` 等任务结束恢复；`finally` 打印"已让给定时任务"而不是战绩总结 |
+| 一次建连挂起吃满 120s 预算 | `createWebSocketConnection` 套 12s 超时（`connectAttemptTimeoutMs`） |
+| 0 场 0 胜 0 负显示"胜率 100.0%" | `pushCircuit.winRate()` 无样本返回 `null`，`summary().winRate` 同步为 `null`，日志省略胜率；低胜率熔断加 null 保护 |
+
+### 单元二（本次提交，可独立回滚）
+
+新增 `src/utils/batch/campChallengePolicy.js`（11 条单测）并接入 `tasksCampChallenge`：
+
+- **规则**：最多 10 次；累计 3 胜即停；累计 10 负 → 转宠物挑战 3 轮；次数用尽即停。
+- **随机选取**：优先未击败且本次未打过；按防守战力升序取前 5 随机，避免总撞同一目标。
+- **计数**：`attempts/wins/losses/errors/seen`；异常不计胜负，连续 3 次异常跳过账号。
+- **限流防护**：两场之间 3.5–5 秒（±20%）；异常退避 2s→4s→8s（封顶）；单账号串行，禁止并行打两场。
+- **宠物衔接**：命中 10 负的账号登记到 `petNeeded`，整批挑战结束后统一跑 3 轮宠物挑战（复用现有实现）。
+- **日志**：每场输出 `进度 x胜y负 (n/10)`，结束时输出总战绩与是否转宠物。

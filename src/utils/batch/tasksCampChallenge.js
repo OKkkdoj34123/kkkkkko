@@ -2,6 +2,19 @@
  * 营地挑战类任务
  * 包含: batchCampChallenge, batchCampChallengePet, batchCampClaimTasks
  */
+import {
+  applyError,
+  applyFightResult,
+  CAMP_ACTIONS,
+  CAMP_DEFAULTS,
+  createCampRun,
+  errorBackoffMs,
+  nextFightDelayMs,
+  pickTarget,
+} from "./campChallengePolicy.js";
+
+/** 简单等待（毫秒）。 */
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * 创建营地挑战类任务执行器
@@ -29,6 +42,8 @@ export function createTasksCampChallenge(deps) {
    */
   const batchCampChallenge = async () => {
     if (selectedTokens.value.length === 0) return;
+    /** 本次需要补宠物挑战的账号（累计 10 负）。 */
+    const petNeeded = [];
     isRunning.value = true;
     shouldStop.value = false;
 
@@ -152,8 +167,21 @@ export function createTasksCampChallenge(deps) {
           return;
         }
 
-        // 3. 收集所有可挑战的防守者，随机顺序挑战（最多3次）
-        const remainingAttacks = Math.min(maxAttacks - attackCnt, 3);
+        // 3. 策略：最多 10 次、累计 3 胜即停、累计 10 负转宠物挑战
+        const remainingAttacks = Math.max(
+          0,
+          Math.min(maxAttacks - attackCnt, CAMP_DEFAULTS.maxAttempts),
+        );
+        if (!remainingAttacks) {
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 今日剩余挑战次数为 0，跳过`,
+            type: "warning",
+          });
+          tokenStatus.value[tokenId] = "completed";
+          return;
+        }
+        const run = createCampRun({ maxAttempts: remainingAttacks });
         let attackCount = 0;
 
         // 收集所有未击败的防守者到一个池子
@@ -182,28 +210,34 @@ export function createTasksCampChallenge(deps) {
           return;
         }
 
-        // 随机打乱顺序
-        for (let i = availableTargets.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [availableTargets[i], availableTargets[j]] = [
-            availableTargets[j],
-            availableTargets[i],
-          ];
-        }
-
-        for (const target of availableTargets) {
-          if (shouldStop.value || attackCount >= remainingAttacks) break;
+        let lastFightAt = 0;
+        while (!shouldStop.value && !run.done) {
+          const target = pickTarget(availableTargets, run);
+          if (!target) {
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${token.name} 已无可挑战目标，提前结束`,
+              type: "warning",
+            });
+            break;
+          }
 
           const { opponentName, nodeId, defender } = target;
 
+          // 两场之间保持 3.5–5 秒（±20% 抖动），避免高频请求触发限流
+          if (lastFightAt) {
+            const gap = nextFightDelayMs();
+            await wait(Math.max(0, gap - (Date.now() - lastFightAt)));
+          }
+          lastFightAt = Date.now();
+
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `${token.name} 挑战目标(${attackCount + 1}/${remainingAttacks}): ${opponentName} - ${defender.name} (节点${nodeId})`,
+            message: `${token.name} 挑战目标(${run.attempts + 1}/${run.maxAttempts}): ${opponentName} - ${defender.name} (节点${nodeId})`,
             type: "info",
           });
 
           try {
-            // 获取目标阵容
             await tokenStore.sendMessageWithPromise(
               tokenId,
               "club_gettargetteam",
@@ -211,7 +245,6 @@ export function createTasksCampChallenge(deps) {
               5000,
             );
 
-            // 发起挑战
             const attackRes = await tokenStore.sendMessageWithPromise(
               tokenId,
               "club_attack",
@@ -226,34 +259,61 @@ export function createTasksCampChallenge(deps) {
               8000,
             );
 
-            // 判断战斗结果
             const battleResult =
               attackRes?.battleData?.result?.accept?.ext?.curHP;
             const isWin = battleResult === 0;
             const rewardCount = attackRes?.reward?.length || 0;
 
-            attackCount++;
+            attackCount += 1;
+            const step = applyFightResult(run, { win: isWin });
+            if (isWin) defender.defeated = true;
+
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} ${isWin ? "胜利" : "失败"}: ${opponentName} - ${defender.name}${rewardCount > 0 ? ` (获得${rewardCount}个奖励)` : ""}`,
+              message: `${token.name} ${isWin ? "胜利" : "失败"}: ${opponentName} - ${defender.name}${rewardCount > 0 ? ` (获得${rewardCount}个奖励)` : ""} · 进度 ${step.wins}胜${step.losses}负 (${step.attempts}/${run.maxAttempts})`,
               type: isWin ? "success" : "error",
             });
 
-            if (isWin) {
-              defender.defeated = true;
+            if (step.action === CAMP_ACTIONS.PET) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 累计 ${step.losses} 负且未达 ${run.winTarget} 胜，转入宠物挑战 ${CAMP_DEFAULTS.petRounds} 轮`,
+                type: "warning",
+              });
+              break;
             }
+            if (
+              step.action === CAMP_ACTIONS.WIN_DONE ||
+              step.action === CAMP_ACTIONS.ATTEMPTS_DONE
+            )
+              break;
           } catch (err) {
+            // 异常不计胜负：退避重试，连续 3 次后跳过该账号（避免死循环刷接口）
+            const next = applyError(run);
+            if (next.action === CAMP_ACTIONS.RETRY) {
+              const backoff = errorBackoffMs(next.errors);
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 挑战 ${defender.name} 异常: ${err.message || "未知错误"}，${Math.round(backoff / 1000)}s 后重试(${next.errors}/${CAMP_DEFAULTS.maxErrorRetries})`,
+                type: "warning",
+              });
+              await wait(backoff);
+              continue;
+            }
             addLog({
               time: new Date().toLocaleTimeString(),
-              message: `${token.name} 挑战 ${defender.name} 失败: ${err.message || "未知错误"}`,
+              message: `${token.name} 连续 ${CAMP_DEFAULTS.maxErrorRetries} 次异常，跳过该账号`,
               type: "error",
             });
+            break;
           }
         }
 
+        if (run.petPending) petNeeded.push(tokenId);
+
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 营地挑战完成，共挑战 ${attackCount} 次`,
+          message: `${token.name} 营地挑战完成：${run.wins}胜${run.losses}负，共 ${attackCount} 次${run.petPending ? "（已转宠物挑战）" : ""}`,
           type: "info",
         });
 
@@ -281,6 +341,16 @@ export function createTasksCampChallenge(deps) {
     isRunning.value = false;
     currentRunningTokenId.value = null;
     message.success("批量营地挑战结束");
+
+    // 有账号累计 10 负 → 自动跑 3 轮宠物挑战（复用现有实现）
+    if (petNeeded.length && !shouldStop.value) {
+      addLog({
+        time: new Date().toLocaleTimeString(),
+        message: `共 ${petNeeded.length} 个账号需要宠物挑战，开始 ${CAMP_DEFAULTS.petRounds} 轮`,
+        type: "info",
+      });
+      await batchCampChallengePet();
+    }
 
     // 领取任务奖励
     await batchCampClaimTasks();
