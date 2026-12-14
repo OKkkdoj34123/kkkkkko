@@ -13,6 +13,8 @@ export const CONNECT_DEFAULTS = {
   baseDelayMs: 800,
   maxDelayMs: 8000,
   budgetMs: 120_000,
+  /** 单次建连（createWebSocketConnection）的超时：避免一次调用吃满整个预算。 */
+  connectAttemptTimeoutMs: 12_000,
 };
 
 /** 放弃后的冷却：10 分钟起，连续失败翻倍，最长 60 分钟。 */

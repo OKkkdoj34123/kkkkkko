@@ -955,6 +955,7 @@ function initState(tokenId, tokenName) {
     yielded: false, // 本轮因轮转/任务让出
     unlimited: false, // 本次会话未参与共享预算（不限并发）
     connectStartedAt: 0, // 本轮开始建连的时间，用于显示"已等待 Ns"
+    deferredByTask: false, // 因定时任务占用而让出，不算失败
     ownsSlot: false, // 是否占用了全局连接槽位
     // 火把相关
     torchType: 0,
@@ -1375,11 +1376,20 @@ async function ensureConnected(tokenId, options = {}) {
       // 30 个账号会同时向服务器发起握手 → 触发频率限制/超时。
       let handshakeOk = false;
       try {
-        await tokenStore.createWebSocketConnection(
-          tokenId,
-          token.token,
-          token.wsUrl,
-        );
+        // 单次建连也要有上限：挂起的调用不能吃掉整段连接预算
+        await Promise.race([
+          tokenStore.createWebSocketConnection(
+            tokenId,
+            token.token,
+            token.wsUrl,
+          ),
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("建连超时（连接调用未返回）")),
+              CONNECT_DEFAULTS.connectAttemptTimeoutMs,
+            ),
+          ),
+        ]);
         handshakeOk = await waitConnected(tokenId, connectWaitMs);
       } finally {
         releaseConnectPermit();
@@ -2192,6 +2202,22 @@ async function startOne(tokenId, options = {}) {
         connectWaitMs: options.auto ? 5000 : 8000,
       }))
     ) {
+      // 任务占用 ≠ 连接失败：只让位，不进冷却、不写失败原因
+      const windowDecision = runtimeCoordinator.canPush(tokenId);
+      if (!windowDecision.allowed) {
+        state.lastError = "";
+        state.stoppedReason = "";
+        state.phase = "waiting-window";
+        state.deferredByTask = true;
+        yieldedTokens.add(String(tokenId));
+        addLog(
+          tokenId,
+          tokenName,
+          "定时任务正在使用该账号，已让出连接（任务结束后自动恢复）",
+          "info",
+        );
+        return;
+      }
       state.lastError = "WebSocket 未连接";
       // 用户主动停止不进冷却；其余（网络/服务器）统一进入冷却等待重启
       if (!state.stopFlag && !state.userStopped)
@@ -2318,7 +2344,18 @@ async function startOne(tokenId, options = {}) {
     addLog(tokenId, tokenName, `推图异常：${sanitizeError(error)}`, "error");
   } finally {
     const finalState = runningStates[tokenId];
-    if (finalState) {
+    if (finalState?.deferredByTask) {
+      finalState.deferredByTask = false;
+      finalState.running = false;
+      finalState.phase = "waiting-window";
+      finalState.countdown = 0;
+      addLog(
+        tokenId,
+        tokenName,
+        "本次推图已让给定时任务，任务结束后自动恢复",
+        "info",
+      );
+    } else if (finalState) {
       finalState.running = false;
       finalState.paused = false;
       finalState.countdown = 0;

@@ -57,8 +57,12 @@ export function createPushCircuit(options = {}) {
     if (window.length > cfg.winRateWindow) window.shift();
   };
 
+  /**
+   * 近期胜率；没有样本时返回 null（0 场不该显示 100%）。
+   * @returns {number|null} 0–1，或 null。
+   */
   const winRate = () => {
-    if (!window.length) return 1;
+    if (!window.length) return null;
     return window.filter(Boolean).length / window.length;
   };
 
@@ -70,7 +74,8 @@ export function createPushCircuit(options = {}) {
     playedWithoutWin,
     noProgressLosses,
     noBattleData,
-    winRate: Number(winRate().toFixed(3)),
+    // 无样本时保持 null，日志端按"未产生数据"处理
+    winRate: window.length ? Number(winRate().toFixed(3)) : null,
   });
 
   const decide = () => {
@@ -92,7 +97,11 @@ export function createPushCircuit(options = {}) {
         reason: CIRCUIT_REASON.NO_WIN_TOTAL,
         message: `累计 ${playedWithoutWin} 场未获胜（关卡未推进），已停止推图`,
       };
-    if (window.length >= cfg.winRateWindow && winRate() < cfg.minWinRate)
+    if (
+      window.length >= cfg.winRateWindow &&
+      winRate() !== null &&
+      winRate() < cfg.minWinRate
+    )
       return {
         stop: true,
         reason: CIRCUIT_REASON.LOW_WIN_RATE,

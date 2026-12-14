@@ -93,3 +93,8 @@ test("summary exposes the numbers used in the end-of-run log", () => {
   assert.equal(summary.losses, 1);
   assert.equal(summary.winRate, 0.5);
 });
+
+test("win rate is null before any battle", () => {
+  const circuit = createPushCircuit({ winRateWindow: 10 });
+  assert.equal(circuit.summary().winRate, null, "0 场不应显示 100%");
+});
