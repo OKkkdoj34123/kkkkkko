@@ -147,3 +147,21 @@ export function phaseAfterConnect(input = {}) {
   if (Number(input.countdown) > 0) return "battling";
   return "idle";
 }
+
+/** 启动节奏：两次"开始连接"之间的最小间隔（±15% 抖动）。 */
+export const START_DEFAULTS = { intervalMs: 2000 };
+
+/**
+ * 计算两次启动之间的间隔（抖动避免同刻）。
+ * @param {object} [options] 参数。
+ * @param {number} [options.intervalMs] 基础间隔。
+ * @param {Function} [options.rng] 随机源。
+ * @returns {number} 毫秒。
+ */
+export function startGapMs(options = {}) {
+  const base = Number.isFinite(options.intervalMs)
+    ? Math.max(0, options.intervalMs)
+    : START_DEFAULTS.intervalMs;
+  const rng = options.rng || Math.random;
+  return Math.round(base * (0.85 + rng() * 0.3));
+}

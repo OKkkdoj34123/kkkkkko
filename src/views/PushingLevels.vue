@@ -73,6 +73,17 @@
               />
             </div>
             <div class="rotation-row">
+              <span>启动间隔(秒/个)</span>
+              <n-input-number
+                v-model:value="startIntervalSec"
+                :min="0"
+                :max="10"
+                :step="0.5"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-row">
               <span>启用错峰(秒/个)</span>
               <n-input-number
                 v-model:value="resumeStaggerSec"
@@ -85,6 +96,7 @@
             <div class="rotation-tip">
               连接 10 次（或 120 秒预算）仍失败即放弃，进入冷却；冷却 10
               分钟起、 连续失败翻倍、最长 60 分钟，每小时最多自动重启 5 次。
+              启动间隔控制两个账号开始连接的最小间隔，服务器限流时调到 3–5 秒。
             </div>
           </div>
         </n-popover>
@@ -473,6 +485,7 @@ import {
   COOLDOWN_DEFAULTS,
   cooldownMsFor,
   phaseAfterConnect,
+  startGapMs,
 } from "@/utils/connectPolicy";
 import { pushLeaderLock } from "@/utils/crossTabLead";
 import { LOG_CATEGORY } from "@/utils/logCenterCore";
@@ -510,11 +523,14 @@ const autoRecover = ref(false);
 const cooldownMinutes = ref(10);
 const postTaskDelaySec = ref(15);
 const resumeStaggerSec = ref(3);
+// 启动节奏：两次"开始连接"的最小间隔（秒），避免点开始瞬间几十个号一起握手
+const startIntervalSec = ref(2);
 /** @type {Map<string, {until: number, consecutive: number, restarts: number[]}>} */
 const connectCooldowns = new Map();
 let postTaskResumeAt = 0;
 let prevTaskRunning = false;
 let lastStaggerLaunchAt = 0;
+let lastStartOneAt = 0;
 const autoStore = createAutoRecoverStore();
 let lastAutoRetryAt = 0;
 // 近 5 分钟握手统计（成功/尝试），用于"全局健康度"门控
@@ -994,6 +1010,7 @@ function currentPushSettings() {
     cooldownMinutes: cooldownMinutes.value,
     postTaskDelaySec: postTaskDelaySec.value,
     resumeStaggerSec: resumeStaggerSec.value,
+    startIntervalSec: startIntervalSec.value,
     rotationMode: rotationMode.value,
     rotationBattles: rotationBattles.value,
     rotationMinutes: rotationMinutes.value,
@@ -1353,18 +1370,21 @@ async function ensureConnected(tokenId, options = {}) {
       await acquireConnectPermit({
         shouldStop: () => Boolean(runningStates[tokenId]?.stopFlag),
       });
+      // 许可必须覆盖"握手真正完成"（waitConnected）：
+      // 原来 createWebSocketConnection 一返回就归还，等于没限流，
+      // 30 个账号会同时向服务器发起握手 → 触发频率限制/超时。
+      let handshakeOk = false;
       try {
         await tokenStore.createWebSocketConnection(
           tokenId,
           token.token,
           token.wsUrl,
         );
+        handshakeOk = await waitConnected(tokenId, connectWaitMs);
       } finally {
-        // createWebSocketConnection 返回后握手仍在后台进行，这里立刻归还许可，
-        // 让下一批账号有机会开始握手（真正的等待由 waitConnected 承担）。
         releaseConnectPermit();
       }
-      if (await waitConnected(tokenId, connectWaitMs)) {
+      if (handshakeOk) {
         noteConnectStat(true);
         addLog(tokenId, tokenName, "WebSocket 连接成功", "success");
         const okState = runningStates[tokenId];
@@ -2106,6 +2126,15 @@ async function startOne(tokenId, options = {}) {
 
   initState(tokenId, tokenName);
   const state = runningStates[tokenId];
+  // 启动节奏：全局最小间隔（默认 2s，±15% 抖动），
+  // 让"点开始后几十个号"逐个进入握手，而不是同一秒打满服务器。
+  const gap = startGapMs({
+    intervalMs: Math.max(0, startIntervalSec.value) * 1000,
+  });
+  const sinceLastStart = Date.now() - lastStartOneAt;
+  if (gap > 0 && sinceLastStart < gap) await sleep(gap - sinceLastStart);
+  lastStartOneAt = Date.now();
+
   pushScheduler.register(tokenId);
   pushScheduler.begin(tokenId);
   yieldedTokens.delete(String(tokenId));
@@ -2170,7 +2199,22 @@ async function startOne(tokenId, options = {}) {
       return;
     }
 
-    await initializeBattleData(tokenId, tokenName);
+    try {
+      await initializeBattleData(tokenId, tokenName);
+    } catch (error) {
+      const message = sanitizeError(error);
+      if (/websocket|closed|关闭/i.test(message)) {
+        addLog(
+          tokenId,
+          tokenName,
+          "连接建立后立即断开（可能触发服务器频率限制），60 秒后重试",
+          "warning",
+        );
+        enterConnectCooldown(tokenId, tokenName, 60_000);
+        return;
+      }
+      throw error;
+    }
 
     // 前置校验：拿不到关卡数据就不该"空推"。
     const roleInfo = await tokenStore.sendMessageWithPromise(
@@ -2344,8 +2388,8 @@ async function startOne(tokenId, options = {}) {
  * @returns {Promise<void>} 拉起动作发起后即返回。
  */
 async function launchUnlimited() {
-  // 全量拉起时适度放宽握手并发，但保留错峰，避免 29 条同时握手
-  setConnectConcurrency(3);
+  // 全量拉起时也不放宽握手并发：真正防限流靠"启动间隔"
+  setConnectConcurrency(2);
   for (const tokenId of selectedTokenIds.value) {
     if (runningStates[tokenId]?.running || runningStates[tokenId]?.userStopped)
       continue;
@@ -2401,7 +2445,7 @@ function startSingle(tokenId) {
  * @param {string} tokenName 账号名。
  * @returns {void}
  */
-function enterConnectCooldown(tokenId, tokenName) {
+function enterConnectCooldown(tokenId, tokenName, overrideMs = 0) {
   const state = runningStates[tokenId];
   if (!state || state.userStopped) return;
   const key = String(tokenId);
@@ -2417,9 +2461,12 @@ function enterConnectCooldown(tokenId, tokenName) {
     addLog(tokenId, tokenName, state.stoppedReason, "error");
     return;
   }
-  const wait = cooldownMsFor(consecutive, {
-    baseMs: Math.max(1, cooldownMinutes.value) * 60_000,
-  });
+  const wait =
+    Number(overrideMs) > 0
+      ? Number(overrideMs)
+      : cooldownMsFor(consecutive, {
+          baseMs: Math.max(1, cooldownMinutes.value) * 60_000,
+        });
   connectCooldowns.set(key, {
     until: now + wait,
     consecutive,
@@ -2624,6 +2671,11 @@ onMounted(() => {
       60,
       Math.max(0, savedSettings.resumeStaggerSec),
     );
+  if (Number.isFinite(savedSettings.startIntervalSec))
+    startIntervalSec.value = Math.min(
+      10,
+      Math.max(0, savedSettings.startIntervalSec),
+    );
   if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
     rotationMode.value = savedSettings.rotationMode;
   if (Number.isFinite(savedSettings.rotationBattles))
@@ -2694,6 +2746,7 @@ watch(
     cooldownMinutes,
     postTaskDelaySec,
     resumeStaggerSec,
+    startIntervalSec,
     rotationMode,
     rotationBattles,
     rotationMinutes,

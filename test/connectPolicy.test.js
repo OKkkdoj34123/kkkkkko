@@ -11,6 +11,7 @@ import {
   resumeAtAfterTask,
   shouldGiveUp,
   staggerMs,
+  startGapMs,
 } from "../src/utils/connectPolicy.js";
 
 const fixed = () => 0.5; // 抖动系数恰好 1.0
@@ -99,4 +100,11 @@ test("phase restores to battling after a mid-battle reconnect", () => {
   assert.equal(phaseAfterConnect({ countdown: 0 }), "idle");
   assert.equal(phaseAfterConnect({ countdown: 42, stopFlag: true }), "stopped");
   assert.equal(phaseAfterConnect({ userStopped: true }), "stopped");
+});
+
+test("start gap keeps a minimum spacing with jitter", () => {
+  assert.equal(startGapMs({ intervalMs: 2000, rng: () => 0.5 }), 2000);
+  assert.equal(startGapMs({ intervalMs: 2000, rng: () => 0 }), 1700);
+  assert.equal(startGapMs({ intervalMs: 2000, rng: () => 1 }), 2300);
+  assert.equal(startGapMs({ intervalMs: 0 }), 0);
 });
