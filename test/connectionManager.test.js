@@ -257,3 +257,26 @@ test("a cancelled waiter decrements the queue without granting", async () => {
   releaseConnectPermit();
   setConnectConcurrency(2);
 });
+
+test("batch tasks never exceed maxActive even when push is idle", async () => {
+  resetConnectionBudget({
+    globalMax: 8,
+    quotas: { push: 4, batch: 4 },
+    used: { push: 0, batch: 0 },
+  });
+  for (let i = 0; i < 4; i += 1)
+    await acquireConnectionSlot({ owner: "batch", tokenId: `b${i}` });
+  assert.equal(getConnectionBudget().used.batch, 4);
+  let granted = false;
+  const pending = acquireConnectionSlot({ owner: "batch", tokenId: "b5" }).then(
+    () => {
+      granted = true;
+    },
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(granted, false, "第 5 个账号必须排队，不能借用全局剩余槽位");
+  assert.equal(connectionQueue.active, 4);
+  releaseConnectionSlot("batch");
+  await pending;
+  assert.equal(getConnectionBudget().used.batch, 4);
+});

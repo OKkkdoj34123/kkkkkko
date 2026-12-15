@@ -969,3 +969,31 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - **限流防护**：两场之间 3.5–5 秒（±20%）；异常退避 2s→4s→8s（封顶）；单账号串行，禁止并行打两场。
 - **宠物衔接**：命中 10 负的账号登记到 `petNeeded`，整批挑战结束后统一跑 3 轮宠物挑战（复用现有实现）。
 - **日志**：每场输出 `进度 x胜y负 (n/10)`，结束时输出总战绩与是否转宠物。
+
+## 第二十七轮：定时任务未分批 & 并发超过最大并发数
+
+### 根因
+
+1. **只有「日常任务(startBatch)」走了分批**：`executeScheduledTask` 里 `startBatch`
+   走 `startBatchInGroups → runBatchSession(groups)`；其余任务（营地挑战、宝库…）
+   直接把整份 `scheduledTokenIds` 塞进 `selectedTokens` 后 `taskFunction()`，
+   任务内部 `Promise.all(selectedTokens.map(...))` 同时拉起所有人 → 分批/延迟完全不生效。
+2. **batch 可借用全局槽位**：`acquireConnectionSlot` 里 `canBorrow` 对任何 owner 生效；
+   推关空闲 5 秒后 batch 可超出自身配额（maxActive=4）一路用到 globalMax=6，
+   日志因此出现 `正在连接... (队列: 6/4)`。
+
+### 修复
+
+- `BatchDailyTasks.executeScheduledTask`：非 startBatch 任务也按 `resolveBatchConfig`
+  + `chunkByPlan` 规则分批；开启「每 N 个号延迟」时每批最多 N 个（`step=min(batchSize,every)`），
+  批间按 `groupDelaySec + (启用时)batchDelaySec` 等待，逐批更新 `selectedTokens` 与 `slotDemand`，
+  每批打印「第 x/y 批」，结束恢复完整账号列表。
+- `connectionManager.acquireConnectionSlot`：**仅 push 可借用**，batch 严格受 `quotas.batch`（=maxActive）限制。
+- 连接日志改为「本任务并发: used.batch/maxActive」，不再用全局总数误导读数。
+- 新增单测：batch 第 5 个账号必须排队、不能借用全局剩余槽位（连接测试 14→15）。
+
+### 验证
+
+- 单测 309 → **310 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+- 预期日志：`分批计划：6 批 × 1 个，每批后延迟 2s，组间至少 20s`、`=== 第 1/6 批：1 个账号 ===`；
+  连接日志最多 `本任务并发: 4/4`。

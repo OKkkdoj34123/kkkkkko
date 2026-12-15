@@ -283,11 +283,13 @@ export async function acquireConnectionSlot({
 
       const globalLeft = totalUsed() < budget.globalMax;
       const quotaLeft = budget.used[ownerKey] < budget.quotas[ownerKey];
-      // 超出本方配额时允许"借用"剩余全局槽位，但仅当对方最近 5 秒没有需求，
-      // 否则会出现"一方占满 6 个、另一方永远排队"的死锁观感。
+      // 超出本方配额时允许"借用"剩余全局槽位，但仅当对方最近 5 秒没有需求；
+      // **仅推关可借用**：日常任务必须严格遵守「最大并发数(maxActive)」，
+      // 否则推关空闲时 batch 会一路涨到全局上限（日志出现 队列 6/4）。
       const otherIdle = Date.now() - (budget.demand[otherKey] || 0) > 5000;
       const otherFull = budget.used[otherKey] >= budget.quotas[otherKey];
-      const canBorrow = globalLeft && (otherIdle || otherFull);
+      const canBorrow =
+        ownerKey === "push" && globalLeft && (otherIdle || otherFull);
 
       if (globalLeft && (quotaLeft || canBorrow)) {
         leases.push({
@@ -458,8 +460,9 @@ export function createConnectionManager({
       await waitForConnectionSlot();
       onSlotChange?.(true);
 
+      // 显示本任务（batch）占用而非全局总数，避免"6/4"这种误导读数
       log(
-        `正在连接... (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
+        `正在连接... (本任务并发: ${getConnectionBudget().used.batch}/${batchSettings.maxActive})`,
       );
 
       await acquireConnectPermit({ shouldStop });

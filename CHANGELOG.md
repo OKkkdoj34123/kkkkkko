@@ -1,5 +1,19 @@
 # 更新日志
 
+## [2.0.28] - 2026-12-15
+
+### 🐛 修复：定时任务不走分批 + 并发突破最大并发数
+
+- **分批失效**：仅「日常任务」走 startBatchInGroups；其余定时任务整批一次性执行。现统一按 `resolveBatchConfig` 分批并组间等待（开启每 N 个延迟时每批 ≤N 个）。
+- **并发超限**：`acquireConnectionSlot` 允许 batch 借用全局槽位（6/4）。现仅 push 可借用，batch 严格遵守 maxActive。
+- 连接日志改为显示本任务并发 `used.batch/maxActive`。
+
+### ✅ 验证
+
+单测 309 → **310 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+---
+
 ## [2.0.27] - 2026-12-14
 
 ### 🐛 修正失败判定（单元一）

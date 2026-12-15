@@ -5344,23 +5344,97 @@ const executeScheduledTask = async (task) => {
           slotDemand: Math.max(1, Number(batchSettings.maxActive) || 1),
         });
         selectedTokens.value = [...scheduledTokenIds];
-        // For batch operations, pass isScheduledTask = true
-        // 具体的batch任务函数内部会使用ensureConnection管理并行连接
-        if (
-          [
-            "batchOpenBox",
-            "batchOpenBoxByPoints",
-            "batchFish",
-            "batchRecruit",
-            "batchLegacyGiftSendEnhanced",
-          ].includes(taskName)
+
+        // 分批执行：此前只有「日常任务（startBatch）」走 startBatchInGroups，
+        // 其余定时任务（营地挑战 / 宝库 等）直接把全部账号一次性丢给 taskFunction，
+        // 任务内部 Promise.all 同时拉起所有人 → 完全绕过分批设置。
+        const batchConfig = resolveBatchConfig(
+          batchSettings,
+          task.batchDelay || null,
+        );
+        // 开启「每 N 个号延迟」时每批最多 N 个（否则 N 永远落在批中间不生效）；
+        // 关闭时按全局「每批账号数」切分。
+        const step = batchConfig.enableBatchDelay
+          ? Math.max(
+              1,
+              Math.min(batchConfig.batchSize, batchConfig.batchDelayEvery),
+            )
+          : Math.max(1, batchConfig.batchSize);
+        const groups = [];
+        for (
+          let start = 0, index = 0;
+          start < scheduledTokenIds.length;
+          start += step, index += 1
         ) {
-          await taskFunction(true);
-        } else if (taskName === "batchApplyLegion") {
-          await taskFunction(task.legionApplyTargetId);
-        } else {
-          await taskFunction();
+          groups.push({
+            index,
+            items: scheduledTokenIds.slice(start, start + step),
+          });
         }
+        scheduleLog(
+          `分批计划：${groups.length} 批 × ${step} 个${
+            batchConfig.enableBatchDelay
+              ? `，每批后延迟 ${batchConfig.batchDelaySec}s`
+              : ""
+          }，组间至少 ${batchConfig.groupDelaySec}s`,
+          "info",
+        );
+
+        // 调用具体的任务函数（参数差异在此收敛）
+        const invokeTask = async () => {
+          if (
+            [
+              "batchOpenBox",
+              "batchOpenBoxByPoints",
+              "batchFish",
+              "batchRecruit",
+              "batchLegacyGiftSendEnhanced",
+            ].includes(taskName)
+          ) {
+            await taskFunction(true);
+          } else if (taskName === "batchApplyLegion") {
+            await taskFunction(task.legionApplyTargetId);
+          } else {
+            await taskFunction();
+          }
+        };
+
+        for (const [groupIndex, group] of groups.entries()) {
+          if (shouldStop.value) break;
+          if (groupIndex > 0) {
+            // 组间延迟 + （开启时）每 N 个的额外延迟，合并为批前等待
+            const delayMs =
+              (Math.max(0, Number(batchConfig.groupDelaySec) || 0) +
+                (batchConfig.enableBatchDelay
+                  ? Math.max(0, Number(batchConfig.batchDelaySec) || 0)
+                  : 0)) *
+              1000;
+            if (delayMs > 0) {
+              scheduleLog(
+                `第 ${groupIndex + 1} 批开始前等待 ${Math.round(delayMs / 1000)} 秒（分批延迟）`,
+                "info",
+              );
+              if (!(await waitWithStop(delayMs))) break;
+            }
+          }
+          scheduleLog(
+            `=== 第 ${groupIndex + 1}/${groups.length} 批：${group.items.length} 个账号 ===`,
+            "info",
+          );
+          selectedTokens.value = [...group.items];
+          runtimeCoordinator.updateTaskSlotDemand(
+            Math.max(
+              1,
+              Math.min(
+                Number(batchSettings.maxActive) || 1,
+                group.items.length,
+              ),
+            ),
+          );
+          await invokeTask();
+        }
+        // 恢复为完整的任务账号列表，避免后续逻辑看到"最后一批"
+        selectedTokens.value = [...scheduledTokenIds];
       } else {
         scheduleLog(`任务函数不存在: ${taskName}`, "error");
       }
