@@ -997,3 +997,16 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - 单测 309 → **310 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
 - 预期日志：`分批计划：6 批 × 1 个，每批后延迟 2s，组间至少 20s`、`=== 第 1/6 批：1 个账号 ===`；
   连接日志最多 `本任务并发: 4/4`。
+
+## 第二十九轮：三项一致化修复（连上即断 / 战斗中任务让位 / 建连挂起）
+
+三处都集中在 `PushingLevels.vue`，共享同一套"失败/让位"判定，互不冲突：
+
+| # | 改动 | 一致化点 |
+| --- | --- | --- |
+| 1 | `initializeBattleData` 不再吞连接异常：连接关闭/断开/未连接类错误向上抛出（其他错误返回 false 保持原行为） | 与 startOne 既有的"连上即断 → 60 秒短冷却"分支接通；`finally` 对 `phase==='cooldown'` 打印"推图暂停：连接失败，冷却 N 分钟后自动重试"，不再打印 0胜0败 |
+| 2 | 战斗中（倒计时循环）重连失败前先看 `canPush(tokenId).allowed`：被任务占用 → 标 `deferredByTask` + `stopFlag` + 入 `yieldedTokens`，返回 `deferred` | 与 startOne 开头"任务让位"同一语义：不算失败、不进冷却、不打战绩；由 `finally` 统一打印让位，补位泵在任务结束后按错峰恢复 |
+| 4 | 建连超时（12s）时 `closeWebSocketConnection` 清理半开 socket；**连续 2 次**挂起即放弃进入冷却（`connectTimeoutGiveUp` → startOne 给 60 秒短冷却），普通失败会重置连续计数 | 与冷却/自动恢复统一：`finally` 中已在冷却的账号不再叠加 `autoStore` 排队 |
+
+- `finally` 中自动恢复排队条件增加 `!connectCooldowns.has(tokenId)`：冷却优先，避免两套计时器同时拉起。
+- 单测维持 310 项通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。

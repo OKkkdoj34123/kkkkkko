@@ -1332,7 +1332,13 @@ async function ensureConnected(tokenId, options = {}) {
     return false;
   }
 
+  let connectTimeouts = 0;
+  let attemptsDone = 0;
+  const initialSt = runningStates[tokenId];
+  if (initialSt) initialSt.connectTimeoutGiveUp = false;
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attemptsDone = attempt;
     const state = runningStates[tokenId];
     if (state?.stopFlag) return false;
     // 时间预算：10 次 × 6 秒等待 + 退避最多 2 分钟，超了就放弃进冷却
@@ -1376,20 +1382,23 @@ async function ensureConnected(tokenId, options = {}) {
       // 30 个账号会同时向服务器发起握手 → 触发频率限制/超时。
       let handshakeOk = false;
       try {
-        // 单次建连也要有上限：挂起的调用不能吃掉整段连接预算
+        // 单次建连也要有上限：挂起的调用不能吃掉整段连接预算。
+        // 超时后要关闭半开 socket（否则残留连接会干扰后续重试），并打标供 catch 识别。
+        let attemptTimer = null;
         await Promise.race([
           tokenStore.createWebSocketConnection(
             tokenId,
             token.token,
             token.wsUrl,
           ),
-          new Promise((_, reject) =>
-            setTimeout(
-              () => reject(new Error("建连超时（连接调用未返回）")),
-              CONNECT_DEFAULTS.connectAttemptTimeoutMs,
-            ),
-          ),
-        ]);
+          new Promise((_, reject) => {
+            attemptTimer = setTimeout(() => {
+              const timeoutError = new Error("建连超时（连接调用未返回）");
+              timeoutError.connectTimeout = true;
+              reject(timeoutError);
+            }, CONNECT_DEFAULTS.connectAttemptTimeoutMs);
+          }),
+        ]).finally(() => clearTimeout(attemptTimer));
         handshakeOk = await waitConnected(tokenId, connectWaitMs);
       } finally {
         releaseConnectPermit();
@@ -1418,23 +1427,58 @@ async function ensureConnected(tokenId, options = {}) {
         "warning",
       );
     } catch (error) {
+      if (error?.connectTimeout) {
+        connectTimeouts += 1;
+        // 挂起的建连调用超时：关掉半开连接，避免残留 socket 干扰下一次尝试
+        try {
+          tokenStore.closeWebSocketConnection(tokenId);
+        } catch {}
+        addLog(
+          tokenId,
+          tokenName,
+          `建连调用挂起超时（${CONNECT_DEFAULTS.connectAttemptTimeoutMs / 1000}s），已关闭半开连接（连续 ${connectTimeouts} 次）`,
+          "error",
+        );
+        // 连续 2 次调用不返回说明服务器/网络已不响应：直接放弃，不再空转 10 次
+        if (connectTimeouts >= 2) {
+          const hungState = runningStates[tokenId];
+          if (hungState) hungState.connectTimeoutGiveUp = true;
+          addLog(
+            tokenId,
+            tokenName,
+            "连续 2 次建连调用未返回，放弃本次重连并进入冷却",
+            "warning",
+          );
+          break;
+        }
+        continue;
+      }
+      // 普通失败打断"连续挂起"计数（只有连续超时才算）
+      connectTimeouts = 0;
       addLog(tokenId, tokenName, `连接失败：${sanitizeError(error)}`, "error");
     }
   }
 
   noteConnectStat(false);
+  const failedState = runningStates[tokenId];
+  const hungGiveUp = Boolean(failedState?.connectTimeoutGiveUp);
   addLog(
     tokenId,
     tokenName,
-    `重连 ${maxAttempts} 次仍失败，放弃该账号`,
+    hungGiveUp
+      ? `建连连续挂起（已试 ${attemptsDone}/${maxAttempts} 次），放弃该账号`
+      : `重连 ${attemptsDone} 次仍失败，放弃该账号`,
     "error",
   );
-  const failedState = runningStates[tokenId];
   if (failedState) {
     failedState.phase = "stopped";
-    failedState.stoppedReason = `连接失败（重试 ${maxAttempts} 次）`;
+    failedState.stoppedReason = hungGiveUp
+      ? "连续 2 次建连调用未返回（连接挂起）"
+      : `连接失败（重试 ${attemptsDone} 次）`;
     failedState.connectStartedAt = 0;
-    failedState.lastError = "WebSocket 未连接";
+    failedState.lastError = hungGiveUp
+      ? "连续 2 次建连调用未返回（连接挂起）"
+      : "WebSocket 未连接";
   }
   return false;
 }
@@ -1505,7 +1549,13 @@ async function initializeBattleData(tokenId, tokenName) {
       `初始化战斗数据失败：${sanitizeError(error)}`,
       "warning",
     );
+    const message = sanitizeError(error);
+    // 连接已被关闭/断开必须上抛：否则调用方只能等到下一个请求才以
+    // "WebSocket未连接"结束，走不到"连上即断 → 60 秒短冷却"分支。
+    if (/websocket|closed|关闭|断开|未连接/i.test(message)) throw error;
+    return false;
   }
+  return true;
 }
 
 async function upgradeHangupReward(tokenId, tokenName) {
@@ -1827,6 +1877,18 @@ async function runOneBattle(tokenId, tokenName) {
       );
       const recovered = await ensureConnected(tokenId, { maxAttempts: 3 });
       if (!recovered) {
+        // 任务占用导致重连被拒：按"让位"处理，不算失败，任务结束后由补位泵恢复
+        const windowDecision = runtimeCoordinator.canPush(tokenId);
+        if (!windowDecision.allowed) {
+          state.lastError = "";
+          state.stoppedReason = "";
+          state.phase = "waiting-window";
+          state.deferredByTask = true;
+          state.stopFlag = true;
+          yieldedTokens.add(String(tokenId));
+          // 由 finally 统一打印"本次推图已让给定时任务，任务结束后自动恢复"
+          return { success: false, deferred: true };
+        }
         state.lastError = "推图过程中连接断开且重连失败";
         addLog(tokenId, tokenName, state.lastError, "error");
         state.stopFlag = true;
@@ -2218,10 +2280,15 @@ async function startOne(tokenId, options = {}) {
         );
         return;
       }
-      state.lastError = "WebSocket 未连接";
-      // 用户主动停止不进冷却；其余（网络/服务器）统一进入冷却等待重启
+      // 保留 ensureConnected 写入的具体原因（连接挂起 vs 普通失败）
+      if (!state.lastError) state.lastError = "WebSocket 未连接";
+      const quickCooldown =
+        Boolean(state.connectTimeoutGiveUp) ||
+        /建连调用未返回|建连超时/.test(state.lastError || "");
+      state.connectTimeoutGiveUp = false;
+      // 用户主动停止不进冷却；其余进入冷却，连接挂起/连上即断用 60 秒短冷却
       if (!state.stopFlag && !state.userStopped)
-        enterConnectCooldown(tokenId, tokenName);
+        enterConnectCooldown(tokenId, tokenName, quickCooldown ? 60_000 : 0);
       return;
     }
 
@@ -2355,6 +2422,17 @@ async function startOne(tokenId, options = {}) {
         "本次推图已让给定时任务，任务结束后自动恢复",
         "info",
       );
+    } else if (finalState?.phase === "cooldown") {
+      // 连接失败进入冷却：打印暂停原因而不是"推图结束 0胜0败"
+      finalState.running = false;
+      finalState.paused = false;
+      finalState.countdown = 0;
+      addLog(
+        tokenId,
+        tokenName,
+        `推图暂停：${finalState.stoppedReason || "连接失败，冷却后自动重试"}（冷却结束自动重试）`,
+        "warning",
+      );
     } else if (finalState) {
       finalState.running = false;
       finalState.paused = false;
@@ -2395,7 +2473,13 @@ async function startOne(tokenId, options = {}) {
     }
     // 失败归类：只有"网络/资源"类才进自动恢复队列；
     // 用户手动停止、让位退出、鉴权/熔断/业务错误都不排队。
-    if (finalState?.stoppedReason && !finalState.userStopped && !yielded) {
+    if (
+      finalState?.stoppedReason &&
+      !finalState.userStopped &&
+      !yielded &&
+      // 已在冷却中：冷却优先，不再叠加"自动恢复"排队
+      !connectCooldowns.has(String(tokenId))
+    ) {
       const verdict = classifyStop({ reason: finalState.stoppedReason });
       finalState.lastStop = { ...verdict, at: Date.now() };
       // 开关关闭时不排队：以后开启也只对"之后发生的失败"生效，不会突然重试旧故障
