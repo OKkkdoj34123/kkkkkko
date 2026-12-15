@@ -167,3 +167,15 @@ export function startGapMs(options = {}) {
   const rng = options.rng || Math.random;
   return Math.round(base * (0.85 + rng() * 0.3));
 }
+
+/**
+ * 原子预约启动时隙：先占坑再等待，避免多个并发启动同时判定"间隔已过"。
+ * @param {number} lastAt 上次预约时间（0 表示首次）。
+ * @param {number} gapMs 最小间隔。
+ * @param {number} [now] 当前时间。
+ * @returns {number} 本次应开始的时间戳（≥ now）。
+ */
+export function reserveStartAt(lastAt, gapMs, now = Date.now()) {
+  if (!lastAt) return now;
+  return Math.max(now, lastAt + Math.max(0, gapMs));
+}

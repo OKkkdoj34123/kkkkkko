@@ -485,6 +485,7 @@ import {
   COOLDOWN_DEFAULTS,
   cooldownMsFor,
   phaseAfterConnect,
+  reserveStartAt,
   startGapMs,
 } from "@/utils/connectPolicy";
 import { pushLeaderLock } from "@/utils/crossTabLead";
@@ -1420,10 +1421,14 @@ async function ensureConnected(tokenId, options = {}) {
         connectCooldowns.delete(String(tokenId));
         return true;
       }
+      // 超时未就绪：关闭半开 socket，避免旧连接/连接锁残留让后续重试"只等不连"
+      try {
+        tokenStore.closeWebSocketConnection(tokenId);
+      } catch {}
       addLog(
         tokenId,
         tokenName,
-        `第 ${attempt} 次连接超时（${connectWaitMs}ms 内未就绪）`,
+        `第 ${attempt} 次连接超时（${connectWaitMs}ms 内未就绪），已清理半开连接`,
         "warning",
       );
     } catch (error) {
@@ -2203,9 +2208,13 @@ async function startOne(tokenId, options = {}) {
   const gap = startGapMs({
     intervalMs: Math.max(0, startIntervalSec.value) * 1000,
   });
-  const sinceLastStart = Date.now() - lastStartOneAt;
-  if (gap > 0 && sinceLastStart < gap) await sleep(gap - sinceLastStart);
-  lastStartOneAt = Date.now();
+  // 先原子占坑再等待：原来等完 sleep 才写 lastStartOneAt，
+  // 并发 startOne（不限并发 300ms 一个的循环）会同时算出"间隔已过"，
+  // 一批 5–7 个账号同一秒发起握手 → 服务器限流，全部 8s 超时进不去推图。
+  const now = Date.now();
+  const startAt = reserveStartAt(lastStartOneAt, gap, now);
+  lastStartOneAt = startAt;
+  if (startAt > now) await sleep(startAt - now);
 
   pushScheduler.register(tokenId);
   pushScheduler.begin(tokenId);
@@ -2261,7 +2270,7 @@ async function startOne(tokenId, options = {}) {
       !(await ensureConnected(tokenId, {
         // 自动尝试必须便宜：只试 1 次、等 5 秒，失败就退回退避队列
         maxAttempts: options.auto ? 1 : reconnectAttempts.value,
-        connectWaitMs: options.auto ? 5000 : 8000,
+        connectWaitMs: options.auto ? 5000 : CONNECT_DEFAULTS.connectWaitMs,
       }))
     ) {
       // 任务占用 ≠ 连接失败：只让位，不进冷却、不写失败原因

@@ -1,5 +1,33 @@
 # 更新日志
 
+## [2.0.30] - 2026-12-15
+
+### 🐛 修复：点击开始推图后大面积握手超时
+
+- 启动节拍竞态：并发 `startOne` 在 sleep 后才写 `lastStartOneAt`，多个账号同时越过间隔形成 5–7 个/秒的握手洪峰；改为 `reserveStartAt` 先占坑再等待。
+- `waitConnected` 超时后关闭半开连接，避免旧 socket/连接锁残留导致后续"只等不连"。
+- `startOne` 连接等待统一用 `CONNECT_DEFAULTS.connectWaitMs`（6s）。
+
+### ✅ 验证
+
+单测 310 → **312 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+---
+
+## [2.0.30] - 2026-12-15
+
+### 🐛 修复：点击开始推图后大面积握手超时
+
+- 启动节拍竞态：并发 `startOne` 在 sleep 后才写 `lastStartOneAt`，多个账号同时越过间隔形成 5–7 个/秒的握手洪峰；改为 `reserveStartAt` 先占坑再等待。
+- `waitConnected` 超时后关闭半开连接，避免旧 socket/连接锁残留导致后续"只等不连"。
+- `startOne` 连接等待统一用 `CONNECT_DEFAULTS.connectWaitMs`（6s）。
+
+### ✅ 验证
+
+单测 310 → **312 项通过**；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+---
+
 ## [2.0.29] - 2026-12-15
 
 ### 🐛 统一修复三处连接失败/让位逻辑

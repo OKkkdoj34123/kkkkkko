@@ -1010,3 +1010,45 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 
 - `finally` 中自动恢复排队条件增加 `!connectCooldowns.has(tokenId)`：冷却优先，避免两套计时器同时拉起。
 - 单测维持 310 项通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+## 第三十轮：开始推图后大面积握手超时（启动节拍竞态 + 半开连接残留）
+
+### 根因
+
+1. **启动节拍竞态（主因）**：`startOne` 原先 `await sleep(gap - since)` 之后才写
+   `lastStartOneAt = Date.now()`。`不限并发/全量拉起` 每 300ms 并发调用多个
+   `startOne` 时，多个调用同时读到"间隔已过"，并在几乎同一时刻醒来 → 一批 5–7 个账号
+   同一秒发起握手 → 服务器限流（连上即被关/握手无响应）。
+2. **超时未清理半开连接（放大器）**：`waitConnected` 8 秒超时只打日志继续重试，
+   旧 socket/连接锁仍在 → 后续尝试实际没发握手也只等 8 秒（日志成片 `8000ms 内未就绪`）。
+3. **新版短冷却让现象更"像进不去"**：上一轮让 `initializeBattleData` 抛连接异常后，
+   首个"连上即被关"直接进 60 秒冷却并打印"推图暂停"，用户看到的是连上→断开→冷却。
+
+### 修复
+
+- 新增 `connectPolicy.reserveStartAt(lastAt, gap, now)`：**先原子预约时隙再等待**，
+  并发调用也严格按 2s 间隔依次开始。
+- `waitConnected` 超时后先 `closeWebSocketConnection` 清理半开连接再重试。
+- `startOne` 连接等待统一用 `CONNECT_DEFAULTS.connectWaitMs`（6s，原硬编码 8s）。
+- 单测 +2（并发预约、迟到立即开始）：310 → **312 项通过**。
+
+## 第三十轮：开始推图后大面积握手超时（启动节拍竞态 + 半开连接残留）
+
+### 根因
+
+1. **启动节拍竞态（主因）**：`startOne` 原先 `await sleep(gap - since)` 之后才写
+   `lastStartOneAt = Date.now()`。`不限并发/全量拉起` 每 300ms 并发调用多个
+   `startOne` 时，多个调用同时读到"间隔已过"，并在几乎同一时刻醒来 → 一批 5–7 个账号
+   同一秒发起握手 → 服务器限流（连上即被关/握手无响应）。
+2. **超时未清理半开连接（放大器）**：`waitConnected` 8 秒超时只打日志继续重试，
+   旧 socket/连接锁仍在 → 后续尝试实际没发握手也只等 8 秒（日志成片 `8000ms 内未就绪`）。
+3. **新版短冷却让现象更"像进不去"**：上一轮让 `initializeBattleData` 抛连接异常后，
+   首个"连上即被关"直接进 60 秒冷却并打印"推图暂停"，用户看到的是连上→断开→冷却。
+
+### 修复
+
+- 新增 `connectPolicy.reserveStartAt(lastAt, gap, now)`：**先原子预约时隙再等待**，
+  并发调用也严格按 2s 间隔依次开始。
+- `waitConnected` 超时后先 `closeWebSocketConnection` 清理半开连接再重试。
+- `startOne` 连接等待统一用 `CONNECT_DEFAULTS.connectWaitMs`（6s，原硬编码 8s）。
+- 单测 +2（并发预约、迟到立即开始）：310 → **312 项通过**。

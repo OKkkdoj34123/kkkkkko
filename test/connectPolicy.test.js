@@ -8,6 +8,7 @@ import {
   cooldownMsFor,
   phaseAfterConnect,
   POST_TASK_DEFAULTS,
+  reserveStartAt,
   resumeAtAfterTask,
   shouldGiveUp,
   staggerMs,
@@ -107,4 +108,19 @@ test("start gap keeps a minimum spacing with jitter", () => {
   assert.equal(startGapMs({ intervalMs: 2000, rng: () => 0 }), 1700);
   assert.equal(startGapMs({ intervalMs: 2000, rng: () => 1 }), 2300);
   assert.equal(startGapMs({ intervalMs: 0 }), 0);
+});
+
+test("start slots are reserved atomically for concurrent callers", () => {
+  const now = 100_000;
+  const first = reserveStartAt(0, 2000, now);
+  const second = reserveStartAt(first, 2000, now);
+  const third = reserveStartAt(second, 2000, now);
+  assert.equal(first, now);
+  assert.equal(second, now + 2000);
+  assert.equal(third, now + 4000);
+});
+
+test("a late caller starts immediately when the slot is already free", () => {
+  const now = 100_000;
+  assert.equal(reserveStartAt(now - 5000, 2000, now), now);
 });
