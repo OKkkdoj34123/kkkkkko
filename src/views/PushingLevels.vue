@@ -57,7 +57,7 @@
               <n-input-number
                 v-model:value="cooldownMinutes"
                 :min="1"
-                :max="120"
+                :max="10"
                 size="small"
                 style="width: 110px"
               />
@@ -68,6 +68,16 @@
                 v-model:value="postTaskDelaySec"
                 :min="0"
                 :max="300"
+                size="small"
+                style="width: 110px"
+              />
+            </div>
+            <div class="rotation-row">
+              <span>在线上限(个)</span>
+              <n-input-number
+                v-model:value="onlineCap"
+                :min="1"
+                :max="50"
                 size="small"
                 style="width: 110px"
               />
@@ -94,8 +104,11 @@
               />
             </div>
             <div class="rotation-tip">
-              连接 10 次（或 120 秒预算）仍失败即放弃，进入冷却；冷却 10
-              分钟起、 连续失败翻倍、最长 60 分钟，每小时最多自动重启 5 次。
+              连接 10 次（或 120
+              秒预算）仍失败即放弃进入冷却；冷却自「冷却时长」 起线性递增至 5
+              倍，每小时最多自动重启 5 次。在线上限控制同时推关的
+              账号数（超过时报"已达在线上限"排队）；60 秒内连续 3
+              次"连上即被关闭" 会触发全局熔断 60 秒并自动收缩上限。
               启动间隔控制两个账号开始连接的最小间隔，服务器限流时调到 3–5 秒。
             </div>
           </div>
@@ -521,13 +534,24 @@ const unlimitedConcurrency = ref(false);
 // 自动恢复：失败账号按 5/15/45 分钟退避自动重试（默认关闭，只对网络/资源类生效）
 const autoRecover = ref(false);
 // 重连策略：放弃后的冷却时长、任务结束后的恢复延迟与逐个错峰
-const cooldownMinutes = ref(10);
+const cooldownMinutes = ref(1);
 const postTaskDelaySec = ref(15);
 const resumeStaggerSec = ref(3);
 // 启动节奏：两次"开始连接"的最小间隔（秒），避免点开始瞬间几十个号一起握手
 const startIntervalSec = ref(2);
 /** @type {Map<string, {until: number, consecutive: number, restarts: number[]}>} */
 const connectCooldowns = new Map();
+/** 冷却统计单独存放，避免"发出重启后删队列"把连续次数/小时计数一起清掉。 */
+const cooldownStats = new Map();
+/** 同时在线上限：防止超过服务器并发能力出现"连上即被踢"。 */
+const onlineCap = ref(12);
+/** 全局自适应熔断：≥3 次"连上即被关闭"→ 暂停新增连接 60s 并把在线上限压到当前在线数。 */
+const acceptClosedTimes = [];
+let globalPauseUntil = 0;
+let dynamicOnlineCap = 0;
+let lastAcceptClosedAt = 0;
+/** 熔断计数跨会话保留：自动重启不清零，手动停止/清空才清。 */
+const circuitHistory = new Map();
 let postTaskResumeAt = 0;
 let prevTaskRunning = false;
 let lastStaggerLaunchAt = 0;
@@ -908,6 +932,8 @@ function groupChipStyle(group) {
 function clearSelection() {
   pushSessionActive = false;
   autoStore.clear();
+  cooldownStats.clear();
+  circuitHistory.clear();
   yieldedTokens.clear();
   pushScheduler.clear();
   clearPushSession();
@@ -968,6 +994,10 @@ function initState(tokenId, tokenName) {
     torchBaseRemaining: 0,
     lastTorchFetch: 0,
   };
+  // 自动重启会重建 state：把上次会话的熔断计数恢复回来，
+  // 避免"0胜N败"因为每次重启清零而永远触发不了熔断。
+  const history = circuitHistory.get(String(tokenId));
+  if (history) runningStates[tokenId].circuit.hydrate(history);
 }
 
 function addLog(tokenId, tokenName, msg, type = "info") {
@@ -1013,6 +1043,7 @@ function currentPushSettings() {
     postTaskDelaySec: postTaskDelaySec.value,
     resumeStaggerSec: resumeStaggerSec.value,
     startIntervalSec: startIntervalSec.value,
+    onlineCap: onlineCap.value,
     rotationMode: rotationMode.value,
     rotationBattles: rotationBattles.value,
     rotationMinutes: rotationMinutes.value,
@@ -1419,6 +1450,7 @@ async function ensureConnected(tokenId, options = {}) {
           });
         }
         connectCooldowns.delete(String(tokenId));
+        cooldownStats.delete(String(tokenId));
         return true;
       }
       // 超时未就绪：关闭半开 socket，避免旧连接/连接锁残留让后续重试"只等不连"
@@ -1528,6 +1560,9 @@ async function fetchTorchInfo(tokenId, tokenName, { silent = false } = {}) {
 }
 
 async function initializeBattleData(tokenId, tokenName) {
+  // 建连成功后 onConnect 会自动发一次 role_getroleinfo；先稍等再发业务请求，
+  // 避免刚被限流时首包密集触发服务器直接断连。
+  await sleep(200 + Math.round(Math.random() * 200));
   try {
     await tokenStore.sendMessageWithPromise(
       tokenId,
@@ -2099,33 +2134,50 @@ function maybeAutoRetry() {
 function maybeCooldownResume() {
   if (!pushSessionActive || !connectCooldowns.size) return;
   const now = Date.now();
+  if (now < globalPauseUntil) return; // 全局熔断期间不拉起
   if (now < postTaskResumeAt) return; // 任务刚结束：先等恢复延迟
   if (now - lastStaggerLaunchAt < Math.max(0, resumeStaggerSec.value) * 1000)
     return;
   if (!canLaunchMore()) return;
   if (runtimeCoordinator.snapshot().taskRunning) return;
 
+  if (pushActiveCount() >= effectiveOnlineCap()) return;
+
   for (const [id, item] of [...connectCooldowns.entries()]) {
     const state = runningStates[id];
     if (!state || state.userStopped || !getToken(id)) {
       connectCooldowns.delete(id);
+      cooldownStats.delete(id);
+      continue;
+    }
+    // 已经在跑（手动点了启动/其他地方已拉起）：移除冷却条目即可，
+    // 不能每 10 秒重复"重启"一次刷屏并消耗每小时配额。
+    if (state.running) {
+      connectCooldowns.delete(id);
       continue;
     }
     if (now < item.until) continue;
-    connectCooldowns.set(id, {
-      until: 0,
-      consecutive: item.consecutive,
+
+    // 真正发起才记一次重启；从待重启队列移除（统计留在 cooldownStats）
+    const stats = cooldownStats.get(id) || {
+      consecutive: item.consecutive || 1,
       restarts: [...item.restarts, now],
+    };
+    cooldownStats.set(id, {
+      consecutive: stats.consecutive,
+      restarts: [...stats.restarts, now].slice(-50),
     });
+    connectCooldowns.delete(id);
     state.cooldownUntil = 0;
     lastStaggerLaunchAt = now;
     addLog(
       id,
       state.tokenName || id,
-      `冷却结束，自动重启连接（本小时第 ${item.restarts.length + 1}/${COOLDOWN_DEFAULTS.maxRestartsPerHour} 次）`,
+      `冷却结束，自动重启连接（本小时第 ${stats.restarts.length + 1}/${COOLDOWN_DEFAULTS.maxRestartsPerHour} 次）`,
       "info",
     );
-    void startOne(id, { auto: true });
+    // 正常参数（正常重试次数/6s 等待），不再用"便宜探测"的 1 次 5 秒
+    void startOne(id);
     return;
   }
 }
@@ -2266,6 +2318,32 @@ async function startOne(tokenId, options = {}) {
     // socket 替换掉（daily 侧的在途请求会失败）。
     if (!(await waitForPushWindow(state, tokenId, tokenName))) return;
 
+    // 全局准入：超过"在线上限"或处于全局熔断暂停期间，先等待，不发起握手。
+    // 这是避免撞服务器并发上限（连上即被踢）的核心闸门。
+    let gateLogged = false;
+    while (!state.stopFlag && !state.userStopped) {
+      const now = Date.now();
+      const pauseLeft = globalPauseUntil - now;
+      const overCap = pushActiveCount(tokenId) >= effectiveOnlineCap();
+      if (pauseLeft <= 0 && !overCap) break;
+      state.phase = pauseLeft > 0 ? "waiting-window" : "waiting-slot";
+      if (!gateLogged) {
+        gateLogged = true;
+        addLog(
+          tokenId,
+          tokenName,
+          pauseLeft > 0
+            ? `全局熔断中，暂停新增连接（${Math.ceil(pauseLeft / 1000)}s 后继续）`
+            : `已达在线上限 ${effectiveOnlineCap()}，排队等待空位…`,
+          "info",
+        );
+      }
+      await sleep(pauseLeft > 0 ? Math.min(pauseLeft, 1000) : 1000);
+    }
+    if (state.stopFlag || state.userStopped) return;
+    // 立刻占位：避免多个排队账号在同一时刻同时判定"有空位"而一起冲出去
+    state.phase = "connecting";
+
     if (
       !(await ensureConnected(tokenId, {
         // 自动尝试必须便宜：只试 1 次、等 5 秒，失败就退回退避队列
@@ -2306,6 +2384,8 @@ async function startOne(tokenId, options = {}) {
     } catch (error) {
       const message = sanitizeError(error);
       if (/websocket|closed|关闭/i.test(message)) {
+        // 记录到全局"连上即断"窗口：短时间多次出现说明触到服务器并发上限
+        noteAcceptThenClose(tokenId, tokenName);
         addLog(
           tokenId,
           tokenName,
@@ -2353,9 +2433,11 @@ async function startOne(tokenId, options = {}) {
       addLog(
         tokenId,
         tokenName,
-        "未获取到推图数据（levelId 为空），已停止本次推图，请检查账号状态或稍后重试",
+        "未获取到推图数据（levelId 为空），60 秒后自动重试",
         "error",
       );
+      // 以前这里直接 return：不冷却、不重试、卡片停在"等待推图"永远不动。
+      enterConnectCooldown(tokenId, tokenName, 60_000);
       return;
     }
     applyLevel(state, level, bossName);
@@ -2465,6 +2547,19 @@ async function startOne(tokenId, options = {}) {
       } catch {}
     }
 
+    // 保存熔断计数：冷却/自动恢复/任务让位后的重启不应把连败清零；
+    // 但用户手动停止时要清空历史（下次开始算新账）。
+    if (finalState?.circuit) {
+      if (finalState.resetCircuitHistory) {
+        finalState.resetCircuitHistory = false;
+        circuitHistory.delete(String(tokenId));
+      } else {
+        circuitHistory.set(
+          String(tokenId),
+          finalState.circuit.exportSnapshot(),
+        );
+      }
+    }
     pushScheduler.end(tokenId);
     const yielded = Boolean(finalState?.yielded);
     if (finalState) finalState.yielded = false;
@@ -2575,16 +2670,66 @@ function startSingle(tokenId) {
  * @param {string} tokenName 账号名。
  * @returns {void}
  */
+/** 当前"占着在线名额"的推关账号数（冷却/等窗口不计）。 */
+function pushActiveCount(excludeId = "") {
+  return Object.values(runningStates).filter(
+    (item) =>
+      item &&
+      item.running &&
+      String(item.tokenId) !== String(excludeId) &&
+      item.phase !== "cooldown" &&
+      item.phase !== "waiting-window" &&
+      item.phase !== "waiting-slot",
+  ).length;
+}
+
+/** 生效的在线上限（全局熔断后按当前在线数收缩，逐级恢复）。 */
+function effectiveOnlineCap() {
+  const cap = Math.max(1, Number(onlineCap.value) || 12);
+  return Math.max(1, dynamicOnlineCap || cap);
+}
+
+/**
+ * 记录一次"连接刚建立就被服务器关闭"。
+ * 60 秒内累计 ≥3 次说明是服务器侧并发/风控拒绝，不是单账号故障：
+ * 立刻全局暂停新增连接 60 秒，并把在线上限压到当前在线数（AIMD 式探测）。
+ * @param {string} tokenId 账号 id。
+ * @param {string} tokenName 账号名。
+ * @returns {void}
+ */
+function noteAcceptThenClose(tokenId, tokenName) {
+  const now = Date.now();
+  lastAcceptClosedAt = now;
+  acceptClosedTimes.push(now);
+  while (acceptClosedTimes.length && now - acceptClosedTimes[0] > 60_000)
+    acceptClosedTimes.shift();
+  const hits = acceptClosedTimes.length;
+  if (hits >= 3 && now >= globalPauseUntil) {
+    globalPauseUntil = now + 60_000;
+    dynamicOnlineCap = Math.max(2, pushActiveCount(tokenId));
+    acceptClosedTimes.length = 0;
+    addLog(
+      tokenId,
+      tokenName,
+      `全局熔断：60 秒内 ${hits} 次"连上即被关闭"，暂停新增连接 60 秒，在线上限收缩到 ${dynamicOnlineCap}`,
+      "error",
+    );
+  }
+}
+
 function enterConnectCooldown(tokenId, tokenName, overrideMs = 0) {
   const state = runningStates[tokenId];
   if (!state || state.userStopped) return;
   const key = String(tokenId);
-  const prev = connectCooldowns.get(key);
+  const prevStats = cooldownStats.get(key);
   const now = Date.now();
-  const consecutive = (prev?.consecutive || 0) + 1;
-  const restarts = (prev?.restarts || []).filter((at) => now - at < 3_600_000);
+  const consecutive = (prevStats?.consecutive || 0) + 1;
+  const restarts = (prevStats?.restarts || []).filter(
+    (at) => now - at < 3_600_000,
+  );
   if (restarts.length >= COOLDOWN_DEFAULTS.maxRestartsPerHour) {
     connectCooldowns.delete(key);
+    cooldownStats.delete(key);
     state.phase = "stopped";
     state.cooldownUntil = 0;
     state.stoppedReason = `冷却重启次数已用尽（${COOLDOWN_DEFAULTS.maxRestartsPerHour} 次/小时），需人工启动`;
@@ -2597,11 +2742,8 @@ function enterConnectCooldown(tokenId, tokenName, overrideMs = 0) {
       : cooldownMsFor(consecutive, {
           baseMs: Math.max(1, cooldownMinutes.value) * 60_000,
         });
-  connectCooldowns.set(key, {
-    until: now + wait,
-    consecutive,
-    restarts,
-  });
+  cooldownStats.set(key, { consecutive, restarts });
+  connectCooldowns.set(key, { until: now + wait, consecutive, restarts });
   state.phase = "cooldown";
   state.cooldownUntil = now + wait;
   state.stoppedReason = `连接失败，冷却 ${Math.round(wait / 60_000)} 分钟后自动重启`;
@@ -2622,6 +2764,7 @@ function enterConnectCooldown(tokenId, tokenName, overrideMs = 0) {
  */
 function clearCooldown(tokenId) {
   connectCooldowns.delete(String(tokenId));
+  cooldownStats.delete(String(tokenId));
   const state = runningStates[tokenId];
   if (state) state.cooldownUntil = 0;
 }
@@ -2645,6 +2788,8 @@ function stopOne(tokenId) {
     state.stopFlag = true;
     state.userStopped = true; // 轮转/任务结束后都不再自动拉起该账号
     autoStore.cancel(tokenId); // 手动停止同时取消"自动恢复"排队
+    cooldownStats.delete(String(tokenId));
+    state.resetCircuitHistory = true;
     yieldedTokens.delete(String(tokenId));
     addLog(tokenId, tokenName, "手动停止推图", "warning");
     // 连接立即释放，让停止操作不必等当前这场战斗结束；
@@ -2746,6 +2891,13 @@ onMounted(() => {
     tickNow.value = Date.now();
     connectMeta.value = getConnectionBudget().connect;
     // 任务结束 → 记录恢复时间点，等 postTaskDelay 后再拉起账号（错峰起点）
+    // 全局熔断后：连续 5 分钟没有再出现"连上即被关"，在线上限 +1 逐级恢复
+    if (dynamicOnlineCap && Date.now() - lastAcceptClosedAt > 300_000) {
+      const cap = Math.max(1, Number(onlineCap.value) || 12);
+      dynamicOnlineCap = dynamicOnlineCap + 1 >= cap ? 0 : dynamicOnlineCap + 1;
+      if (!dynamicOnlineCap)
+        addLog("", "系统", "在线上限已恢复到配置值", "info");
+    }
     const taskRunning = Boolean(runtimeCoordinator.snapshot().taskRunning);
     if (prevTaskRunning && !taskRunning)
       postTaskResumeAt =
@@ -2788,7 +2940,7 @@ onMounted(() => {
     autoRecover.value = savedSettings.autoRecover;
   if (Number.isFinite(savedSettings.cooldownMinutes))
     cooldownMinutes.value = Math.min(
-      120,
+      10,
       Math.max(1, savedSettings.cooldownMinutes),
     );
   if (Number.isFinite(savedSettings.postTaskDelaySec))
@@ -2806,6 +2958,8 @@ onMounted(() => {
       10,
       Math.max(0, savedSettings.startIntervalSec),
     );
+  if (Number.isFinite(savedSettings.onlineCap))
+    onlineCap.value = Math.min(50, Math.max(1, savedSettings.onlineCap));
   if (Object.values(ROTATION_MODE).includes(savedSettings.rotationMode))
     rotationMode.value = savedSettings.rotationMode;
   if (Number.isFinite(savedSettings.rotationBattles))
@@ -2877,6 +3031,7 @@ watch(
     postTaskDelaySec,
     resumeStaggerSec,
     startIntervalSec,
+    onlineCap,
     rotationMode,
     rotationBattles,
     rotationMinutes,

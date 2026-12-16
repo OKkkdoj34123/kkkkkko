@@ -465,34 +465,37 @@ export function createConnectionManager({
         `正在连接... (本任务并发: ${getConnectionBudget().used.batch}/${batchSettings.maxActive})`,
       );
 
-      await acquireConnectPermit({ shouldStop });
-      try {
-        tokenStore.createWebSocketConnection(
-          tokenId,
-          latestToken.token,
-          latestToken.wsUrl,
-        );
-      } finally {
-        releaseConnectPermit();
-      }
-      connected = await waitForConnection(tokenId);
-
-      if (!connected && maxRetries > 0) {
-        log("连接超时，尝试重连...", "warning");
-
-        tokenStore.closeWebSocketConnection(tokenId);
-        await new Promise((r) => setTimeout(r, batchSettings.reconnectDelay));
-
-        log("正在重连...");
-
-        const refreshedToken = tokenList.find((t) => t.id === tokenId);
-        tokenStore.createWebSocketConnection(
-          tokenId,
-          refreshedToken.token,
-          refreshedToken.wsUrl,
-        );
-
+      // 任务侧连接也要有"多次 + 退避 + 每次过握手闸门"的健壮重试：
+      // 原来只重连 1 次、固定等待，且第二次建连绕过了 connectPermit。
+      // maxRetries 语义保持"重试次数"：总尝试 = maxRetries + 1（默认 2 次重试 = 3 次尝试）
+      const attempts = Math.max(1, (Number(maxRetries) || 0) + 1);
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        if (attempt > 1) {
+          tokenStore.closeWebSocketConnection(tokenId);
+          const base = Number(batchSettings.reconnectDelay) || 1000;
+          const raw = Math.min(8000, base * 2 ** (attempt - 2));
+          const delay = Math.round(raw * (0.8 + Math.random() * 0.4));
+          log(
+            `第 ${attempt}/${attempts} 次重连，等待 ${(delay / 1000).toFixed(1)}s…`,
+            "warning",
+          );
+          await new Promise((r) => setTimeout(r, delay));
+          log("正在重连...");
+        }
+        await acquireConnectPermit({ shouldStop });
+        try {
+          const fresh = tokenList.find((t) => t.id === tokenId) || latestToken;
+          tokenStore.createWebSocketConnection(
+            tokenId,
+            fresh.token,
+            fresh.wsUrl,
+          );
+        } finally {
+          releaseConnectPermit();
+        }
         connected = await waitForConnection(tokenId);
+        if (connected) break;
+        log(`第 ${attempt}/${attempts} 次连接超时`, "warning");
       }
 
       if (!connected) {

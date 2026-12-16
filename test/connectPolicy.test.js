@@ -4,7 +4,6 @@ import {
   backoffMs,
   budgetLeft,
   CONNECT_DEFAULTS,
-  COOLDOWN_DEFAULTS,
   cooldownMsFor,
   phaseAfterConnect,
   POST_TASK_DEFAULTS,
@@ -59,13 +58,14 @@ test("budgetLeft reports remaining time and can go negative", () => {
   assert.equal(budgetLeft(0, 70_000, 60_000), -10_000);
 });
 
-test("cooldown doubles from 10 minutes up to 60", () => {
-  const minutes = [1, 2, 3, 4].map((n) => cooldownMsFor(n) / 60_000);
-  assert.deepEqual(minutes, [10, 20, 40, 60]);
+test("cooldown grows linearly from 1 minute and is capped at 5x", () => {
+  const minutes = [1, 2, 3, 4, 5, 9].map((n) => cooldownMsFor(n) / 60_000);
+  assert.deepEqual(minutes, [1, 2, 3, 4, 5, 5]);
+  assert.equal(cooldownMsFor(9) / 60_000, 5, "base 1 分钟时封顶 5 分钟");
   assert.equal(
-    cooldownMsFor(9) / 60_000,
-    COOLDOWN_DEFAULTS.maxMs / 60_000,
-    "不允许超过上限",
+    cooldownMsFor(3, { baseMs: 10 * 60_000 }) / 60_000,
+    10,
+    "基数 10 分钟也不会超过绝对上限 10 分钟",
   );
 });
 

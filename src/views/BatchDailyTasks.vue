@@ -5205,6 +5205,17 @@ const executeScheduledTask = async (task) => {
     // Filter out tokens that don't exist in current tokens.value
     const taskTokenIds = task.connectedTokens || task.selectedTokens || [];
 
+    // 老任务缺少 tokenNames：先用当前账号列表补齐，保证后续 id 变更仍可回绑
+    let tokenNamesDirty = false;
+    if (!task.tokenNames || typeof task.tokenNames !== "object") {
+      task.tokenNames = Object.fromEntries(
+        taskTokenIds.map((id) => [
+          id,
+          tokens.value.find((token) => token.id === id)?.name || "",
+        ]),
+      );
+      tokenNamesDirty = true;
+    }
     // 老任务没有记录账号名；新任务会把 id→名称 一起存下来，用于 id 变更后的回绑。
     const rebound = [];
     if (task.tokenNames) {
@@ -5234,7 +5245,10 @@ const executeScheduledTask = async (task) => {
           .join(", ")}`,
         "warning",
       );
+      tokenNamesDirty = true;
     }
+    // 回绑结果写回本地，避免每次运行都重新计算、或改名后丢失映射
+    if (tokenNamesDirty) saveScheduledTasks();
 
     const currentIds = task.connectedTokens || task.selectedTokens || [];
     const availableTokens = currentIds.filter((tokenId) =>
@@ -6802,6 +6816,16 @@ const runBatchSession = async ({
     );
 
   let completedCount = 0;
+  // 手动触发的批量同样登记"任务占用"：否则推关不知情，会抢同一账号的连接
+  const guardedTargetIds = groups
+    ? groups.flatMap((group) => group.items)
+    : ids;
+  const manualTaskGuard =
+    source !== "scheduled" && !runtimeCoordinator.snapshot().taskRunning;
+  if (manualTaskGuard)
+    runtimeCoordinator.markTaskStart(label || "手动批量", guardedTargetIds, {
+      slotDemand: Math.max(1, Number(batchSettings.maxActive) || 1),
+    });
 
   try {
     if (groups) {
@@ -6890,6 +6914,7 @@ const runBatchSession = async ({
     isRunning.value = false;
     currentRunningTokenId.value = null;
     batchLeaderLock.release();
+    if (manualTaskGuard) runtimeCoordinator.markTaskEnd();
   }
 
   const targetIds = groups ? groups.flatMap((group) => group.items) : ids;

@@ -1,3 +1,4 @@
+import { runtimeCoordinator } from "../runtimeCoordinator.js";
 /**
  * 营地挑战类任务
  * 包含: batchCampChallenge, batchCampChallengePet, batchCampClaimTasks
@@ -582,9 +583,31 @@ export function createTasksCampChallenge(deps) {
     message.success("批量领取营地任务奖励结束");
   };
 
+  /**
+   * 手动触发时登记"任务占用"：推关据此让路，避免两边抢同一个 socket。
+   * 定时任务执行时已由调度层登记，这里检测到 taskRunning 就不重复登记。
+   * @param {string} label 任务名。
+   * @param {Function} fn 原任务函数。
+   * @returns {Function} 包装后的任务函数。
+   */
+  const withTaskGuard =
+    (label, fn) =>
+    async (...args) => {
+      const own = !runtimeCoordinator.snapshot().taskRunning;
+      if (own)
+        runtimeCoordinator.markTaskStart(label, selectedTokens.value, {
+          slotDemand: 2,
+        });
+      try {
+        return await fn(...args);
+      } finally {
+        if (own) runtimeCoordinator.markTaskEnd();
+      }
+    };
+
   return {
-    batchCampChallenge,
-    batchCampChallengePet,
-    batchCampClaimTasks,
+    batchCampChallenge: withTaskGuard("营地挑战", batchCampChallenge),
+    batchCampChallengePet: withTaskGuard("营地挑战宠物", batchCampChallengePet),
+    batchCampClaimTasks: withTaskGuard("领取营地奖励", batchCampClaimTasks),
   };
 }

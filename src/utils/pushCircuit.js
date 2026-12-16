@@ -170,6 +170,32 @@ export function createPushCircuit(options = {}) {
 
     summary,
     decide,
+    /** 导出内部计数（供跨会话恢复，避免自动重启后熔断清零）。 */
+    exportSnapshot() {
+      return {
+        battles,
+        wins,
+        consecutiveLoss,
+        playedWithoutWin,
+        noProgressLosses,
+        noBattleData,
+        lastLevel,
+        window: [...window],
+      };
+    },
+    /** 恢复内部计数（initState 时调用）。 */
+    hydrate(snapshot) {
+      if (!snapshot || typeof snapshot !== "object") return;
+      battles = Number(snapshot.battles) || 0;
+      wins = Number(snapshot.wins) || 0;
+      consecutiveLoss = Number(snapshot.consecutiveLoss) || 0;
+      playedWithoutWin = Number(snapshot.playedWithoutWin) || 0;
+      noProgressLosses = Number(snapshot.noProgressLosses) || 0;
+      noBattleData = Number(snapshot.noBattleData) || 0;
+      lastLevel = snapshot.lastLevel ?? null;
+      window.length = 0;
+      if (Array.isArray(snapshot.window)) window.push(...snapshot.window);
+    },
     get isFresh() {
       return battles === 0;
     },

@@ -26,6 +26,9 @@ export default antfu(
     ],
     rules: {
       "no-console": "off",
+      // 大型 SFC（推关页含大量早退分支）下该规则会做代码路径图递归而栈溢出，
+      // 且价值低（只提示函数结尾冗余 return），关闭。
+      "no-useless-return": "off",
       // Callbacks in setup and protocol modules intentionally close over later declarations.
       "no-use-before-define": "off",
       "ts/no-use-before-define": "off",

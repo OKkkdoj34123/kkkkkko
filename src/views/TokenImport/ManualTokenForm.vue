@@ -150,13 +150,26 @@ const importRules = {
 const handleImport = () => {
   isImporting.value = true;
   try {
-    tokenStore.addToken({
-      name: importForm.name,
-      token: importForm.base64Token,
-      server: importForm.server,
-      wsUrl: importForm.wsUrl,
-    });
-    message.success("Token添加成功");
+    // 「重新导入」传入 replaceId：原地更新保留原 id，
+    // 这样引用该 id 的定时任务会自动继承新 Token，不再新建一个孤立账号。
+    const replaceId = props.prefill?.replaceId;
+    if (replaceId && tokenStore.gameTokens.some((t) => t.id === replaceId)) {
+      tokenStore.updateToken(replaceId, {
+        name: importForm.name,
+        token: importForm.base64Token,
+        server: importForm.server,
+        wsUrl: importForm.wsUrl,
+      });
+      message.success("Token已更新（原定时任务保留）");
+    } else {
+      tokenStore.addToken({
+        name: importForm.name,
+        token: importForm.base64Token,
+        server: importForm.server,
+        wsUrl: importForm.wsUrl,
+      });
+      message.success("Token添加成功");
+    }
     importForm.name = "";
     importForm.base64Token = "";
     importForm.server = "";

@@ -19,8 +19,9 @@ export const CONNECT_DEFAULTS = {
 
 /** 放弃后的冷却：10 分钟起，连续失败翻倍，最长 60 分钟。 */
 export const COOLDOWN_DEFAULTS = {
-  baseMs: 10 * 60_000,
-  maxMs: 60 * 60_000,
+  /** 首次冷却默认 1 分钟；连续失败线性递增，封顶 min(5×基数, 10 分钟)。 */
+  baseMs: 60_000,
+  maxMs: 10 * 60_000,
   maxRestartsPerHour: 5,
 };
 
@@ -99,9 +100,15 @@ export function shouldGiveUp(input = {}) {
  */
 export function cooldownMsFor(consecutive, options = {}) {
   const base = Number(options.baseMs) || COOLDOWN_DEFAULTS.baseMs;
-  const max = Number(options.maxMs) || COOLDOWN_DEFAULTS.maxMs;
+  // 上限：既不超过 base×5，也不超过绝对上限（默认 10 分钟）
+  const max = Math.min(
+    Math.max(base, Number(options.maxMs) || COOLDOWN_DEFAULTS.maxMs),
+    base * 5,
+  );
   const n = Math.max(1, Math.floor(Number(consecutive) || 1));
-  return Math.min(max, base * 2 ** (n - 1));
+  // 线性阶梯：1x、2x、3x、4x、5x（封顶）。原来指数翻倍会从 1 分钟跳到 20/40 分钟，
+  // 一次偶然超时就把账号冻住半小时，反而放大限流雪崩。
+  return Math.min(max, base * n);
 }
 
 /**

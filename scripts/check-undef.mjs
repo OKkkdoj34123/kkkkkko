@@ -20,12 +20,11 @@ const FILES = [
 ];
 
 const rule = JSON.stringify({ "no-undef": "error" });
-// 直接调用本地 eslint（不经 npx）：与 package.json 的 lint 一致提高栈上限，
-// 否则体积较大的单文件组件会让 ESLint 默认栈溢出（与本检查无关）。
+// 直接调用本地 eslint（不经 npx），避免 Windows 下 shell 引号问题。
 const eslintBin = "node_modules/eslint/bin/eslint.js";
 const result = spawnSync(
   process.execPath,
-  ["--stack-size=8000", eslintBin, "--rule", rule, ...FILES],
+  [eslintBin, "--rule", rule, ...FILES],
   { stdio: "inherit" },
 );
 

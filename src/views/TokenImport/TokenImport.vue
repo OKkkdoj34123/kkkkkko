@@ -77,8 +77,18 @@
         <div class="card-body">
           <ManualTokenForm
             :prefill="manualPrefill"
-            @cancel="() => (showImportForm = false)"
-            @ok="() => (showImportForm = false)"
+            @cancel="
+              () => {
+                showImportForm = false;
+                manualPrefill = null;
+              }
+            "
+            @ok="
+              () => {
+                showImportForm = false;
+                manualPrefill = null;
+              }
+            "
             v-if="importMethod === 'manual'"
           />
           <UrlTokenForm
@@ -1012,6 +1022,8 @@ const bulkOptions = [
  */
 const openshowImportForm = () => {
   showImportForm.value = true;
+  // 普通手动导入不应沿用上一次"重新导入"的 replaceId，否则会误改旧账号
+  manualPrefill.value = null;
 };
 
 // 刷新Token
@@ -1130,6 +1142,7 @@ const refreshToken = async (token) => {
             name: token.name || "",
             server: token.server || "",
             wsUrl: token.wsUrl || "",
+            replaceId: token.id,
           };
         },
         onNegativeClick: () => {

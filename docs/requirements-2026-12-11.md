@@ -1052,3 +1052,21 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 - `waitConnected` 超时后先 `closeWebSocketConnection` 清理半开连接再重试。
 - `startOne` 连接等待统一用 `CONNECT_DEFAULTS.connectWaitMs`（6s，原硬编码 8s）。
 - 单测 +2（并发预约、迟到立即开始）：310 → **312 项通过**。
+
+## 第三十一轮：集中修复（全局准入/熔断、冷却泵、任务健壮性、导入继承）
+
+| 问题 | 修复 |
+| --- | --- |
+| 连上即被服务器关闭反复出现 | 新增 **在线上限 `onlineCap`**（默认 12，重连策略可调）作为全局准入：`pushActiveCount ≥ 生效上限` 时新启动排队（`已达在线上限 N，排队等待空位…`），不再无限往外送连接；**全局熔断**：60 秒内 ≥3 次"连上即被关闭" → 暂停新增连接 60 秒并把上限收缩到当前在线数（`dynamicOnlineCap`），之后每 5 分钟无异常 +1 逐级恢复 |
+| 冷却泵重复触发（`该账号已在推图中`、配额被刷光） | `maybeCooldownResume`：跳过 `state.running`；到点发起前先把条目移出待重启队列、只在真正发起时记 restart；统计独立放 `cooldownStats`，不再因删除队列条目丢失每小时 5 次上限 |
+| 冷却重启只给 1 次/5 秒，失败就跳 20 分钟 | 冷却重启改走普通 `startOne()`（正常重试 10 次、6 秒等待）；冷却算法由"指数翻倍最多 60 分钟"改为**线性 1x→5x 且绝对上限 10 分钟**（默认首次 1 分钟），设置页上限收紧到 10 |
+| 无法获取推图数据后永久停住 | `level === null` 改为记录错误并进入 60 秒冷却自动重试（原来直接 return 不冷却不重试） |
+| 首包风暴（onConnect 已发 role_getroleinfo，推关又连发 2 条） | `initializeBattleData` 先等 200–400ms 让首包落定再发业务请求 |
+| 手动批量/手动营地挑战不通知推关 | `runBatchSession` 手动来源也 `markTaskStart/markTaskEnd`；`createTasksCampChallenge` 三个任务函数外包 `withTaskGuard`（定时任务已登记则不重复登记） |
+| 任务连接仅重试 1 次且第二次绕过握手许可 | `connectionManager.ensureConnection` 改为循环最多 `maxRetries+1`（默认 3 次）尝试，每次 `acquireConnectPermit`，指数退避（reconnectDelay 起，上限 8s，±20% 抖动），每次先关旧连接 |
+| 重新导入不更新旧账号、任务不继承 | `ManualTokenForm` 支持 `prefill.replaceId`：原地 `updateToken` 保留 id（定时任务引用不变）；普通手动导入时清空 prefill 防误改 |
+| 回绑结果不持久化、老任务无 tokenNames | 执行时缺 `tokenNames` 先按当前账号补齐；回绑/补齐后 `saveScheduledTasks()` 写回 |
+| 熔断计数随自动重启清零（"0胜N败"难触发） | `pushCircuit` 增加 `exportSnapshot/hydrate`；推关页 `circuitHistory` 跨会话保留，手动停止/清空才清 |
+| ESLint 在大 SFC 上栈溢出 | 定位到 `no-useless-return` 规则的代码路径图递归，配置中关闭该规则；移除临时 `--stack-size` 写法 |
+
+验证：单测 312 项通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
