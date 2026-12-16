@@ -1070,3 +1070,43 @@ ESLint 0/0、Prettier 通过、默认与子路径两种构建成功。
 | ESLint 在大 SFC 上栈溢出 | 定位到 `no-useless-return` 规则的代码路径图递归，配置中关闭该规则；移除临时 `--stack-size` 写法 |
 
 验证：单测 312 项通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。
+
+## 第三十二轮：修复准入计数错误导致"只剩 2 个在连、28 个卡在已达在线上限 12"
+
+### 现象
+
+日志：2 号、3 号 正在反复重试握手；4 号起每隔 2 秒一个，但全部在"开始推图"后
+立刻打印 `已达在线上限 12，排队等待空位…`，页面 28 张卡片停在"排队等待连接"，
+实际在线连接只有 2 个。
+
+### 根因
+
+上一轮新增的全局准入用了错误的计数口径：
+
+```js
+function pushActiveCount(excludeId) {
+  return ...item.running && !["cooldown","waiting-window","waiting-slot"].includes(item.phase)
+}
+```
+
+它以 `running` 标志为准，而不是"WebSocket 真的连上"，于是把三类**尚未在线**的账号都算进了在线上限：
+
+1. `initState` 刚建好、仍在启动节拍 `sleep` 中的状态（`phase` 还是 `idle`）；
+2. `ensureConnected` 反复重试握手、从未连上的状态（`phase=connecting/reconnecting`，单号最多 10 次 × 6s ≈ 90s）；
+3. 停止后异步流程尚未收尾的残留状态。
+
+结果计数一上来就 ≥ 12，所有后来账号都被挡在门外；而真正在线的账号断线/冷却时
+名额又不能准确释放 → 互相等待，形成准入死锁。
+
+### 修复
+
+- `pushActiveCount` 改为 `pushOnlineCount`：只统计 `isConnected(tokenId)` 为真的
+  已连接账号（并且排除冷却中的）。未连上的尝试不占在线上限，握手并发继续由
+  `acquireConnectPermit`（同时 ≤ 2 条）单独约束。
+- `ensureConnected` 每次尝试握手前**再次**复核在线容量：满则暂时等待（日志只打一次
+  "已达在线上限 N，排队等待空位…"）并让出给真正需要的重试；`stopFlag` 时立即退出。
+- 冷却重启泵、`noteAcceptThenClose` 收缩上限同步改用在线连接数。
+
+### 验证
+
+- 单测 312 项通过；ESLint 0/0；`lint:undef` 通过；双 base 构建成功。

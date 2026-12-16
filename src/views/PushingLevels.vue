@@ -1383,6 +1383,29 @@ async function ensureConnected(tokenId, options = {}) {
       );
       return false;
     }
+    // 在线容量已满时等待：retry 期间别人可能已把在线数占满，
+    // 每次握手前复核，避免通过入口闸门后再重试时挤爆服务器上限。
+    if (pushOnlineCount(tokenId) >= effectiveOnlineCap()) {
+      let capLogged = false;
+      while (
+        !runningStates[tokenId]?.stopFlag &&
+        !runningStates[tokenId]?.userStopped &&
+        pushOnlineCount(tokenId) >= effectiveOnlineCap()
+      ) {
+        if (state) state.phase = "waiting-slot";
+        if (!capLogged) {
+          capLogged = true;
+          addLog(
+            tokenId,
+            tokenName,
+            `已达在线上限 ${effectiveOnlineCap()}，排队等待空位…`,
+            "info",
+          );
+        }
+        await sleep(1000);
+      }
+      if (runningStates[tokenId]?.stopFlag) return false;
+    }
     if (state) {
       state.phase = attempt > 1 ? "reconnecting" : "connecting";
       if (!state.connectStartedAt) state.connectStartedAt = Date.now();
@@ -2141,7 +2164,7 @@ function maybeCooldownResume() {
   if (!canLaunchMore()) return;
   if (runtimeCoordinator.snapshot().taskRunning) return;
 
-  if (pushActiveCount() >= effectiveOnlineCap()) return;
+  if (pushOnlineCount() >= effectiveOnlineCap()) return;
 
   for (const [id, item] of [...connectCooldowns.entries()]) {
     const state = runningStates[id];
@@ -2324,7 +2347,7 @@ async function startOne(tokenId, options = {}) {
     while (!state.stopFlag && !state.userStopped) {
       const now = Date.now();
       const pauseLeft = globalPauseUntil - now;
-      const overCap = pushActiveCount(tokenId) >= effectiveOnlineCap();
+      const overCap = pushOnlineCount(tokenId) >= effectiveOnlineCap();
       if (pauseLeft <= 0 && !overCap) break;
       state.phase = pauseLeft > 0 ? "waiting-window" : "waiting-slot";
       if (!gateLogged) {
@@ -2670,16 +2693,27 @@ function startSingle(tokenId) {
  * @param {string} tokenName 账号名。
  * @returns {void}
  */
-/** 当前"占着在线名额"的推关账号数（冷却/等窗口不计）。 */
-function pushActiveCount(excludeId = "") {
+/**
+ * 当前真正"在线"的推关账号数：只统计 WebSocket 已连接的账号。
+ *
+ * 之前按 `running` 状态计数，把尚未在线的账号也算进去了：
+ *   1) 刚 initState、还在启动节拍里等待的（phase=idle）；
+ *   2) 正在反复重试握手、一直没连上的（phase=connecting/reconnecting）；
+ *   3) 被停掉但异步流程未收尾的残留状态。
+ * 结果只有 2 个账号在连，其余 28 个却全被判"已达在线上限 12"卡在排队，
+ * 形成准入死锁。改为直接看 tokenStore 的真实连接状态：未连上不占名额，
+ * 同时握手并发仍由 acquireConnectPermit（2 条）单独约束。
+ * @param {string} excludeId 需要排除的账号（判断自己能否进入时用）。
+ * @returns {number} 在线账号数。
+ */
+function pushOnlineCount(excludeId = "") {
   return Object.values(runningStates).filter(
     (item) =>
       item &&
       item.running &&
       String(item.tokenId) !== String(excludeId) &&
       item.phase !== "cooldown" &&
-      item.phase !== "waiting-window" &&
-      item.phase !== "waiting-slot",
+      isConnected(item.tokenId),
   ).length;
 }
 
@@ -2706,7 +2740,7 @@ function noteAcceptThenClose(tokenId, tokenName) {
   const hits = acceptClosedTimes.length;
   if (hits >= 3 && now >= globalPauseUntil) {
     globalPauseUntil = now + 60_000;
-    dynamicOnlineCap = Math.max(2, pushActiveCount(tokenId));
+    dynamicOnlineCap = Math.max(2, pushOnlineCount(tokenId));
     acceptClosedTimes.length = 0;
     addLog(
       tokenId,
