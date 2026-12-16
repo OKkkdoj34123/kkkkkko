@@ -2740,12 +2740,20 @@ function noteAcceptThenClose(tokenId, tokenName) {
   const hits = acceptClosedTimes.length;
   if (hits >= 3 && now >= globalPauseUntil) {
     globalPauseUntil = now + 60_000;
-    dynamicOnlineCap = Math.max(2, pushOnlineCount(tokenId));
+    // 之前把"在线上限"直接收缩到当前在线数（往往只有 1–2），结果熔断一次后
+    // 整页被永久压到只剩 2 个名额，其余账号全部卡在"已达在线上限 2"。
+    // 改为温和收缩：每次 -2，且不低于 min(4, 配置值)；60 秒无异常后恢复配置值。
+    const baseCap = Math.max(1, Number(onlineCap.value) || 12);
+    const curCap = dynamicOnlineCap || baseCap;
+    const nextCap = Math.max(Math.min(4, baseCap), curCap - 2);
+    dynamicOnlineCap = nextCap >= baseCap ? 0 : nextCap;
     acceptClosedTimes.length = 0;
     addLog(
       tokenId,
       tokenName,
-      `全局熔断：60 秒内 ${hits} 次"连上即被关闭"，暂停新增连接 60 秒，在线上限收缩到 ${dynamicOnlineCap}`,
+      `全局熔断：60 秒内 ${hits} 次"连上即被关闭"，暂停新增连接 60 秒${
+        dynamicOnlineCap ? `，在线上限临时收缩到 ${dynamicOnlineCap}` : ""
+      }`,
       "error",
     );
   }
@@ -2925,12 +2933,11 @@ onMounted(() => {
     tickNow.value = Date.now();
     connectMeta.value = getConnectionBudget().connect;
     // 任务结束 → 记录恢复时间点，等 postTaskDelay 后再拉起账号（错峰起点）
-    // 全局熔断后：连续 5 分钟没有再出现"连上即被关"，在线上限 +1 逐级恢复
-    if (dynamicOnlineCap && Date.now() - lastAcceptClosedAt > 300_000) {
+    // 全局熔断后：连续 60 秒没有再出现"连上即被关"，直接恢复为配置值
+    if (dynamicOnlineCap && Date.now() - lastAcceptClosedAt > 60_000) {
       const cap = Math.max(1, Number(onlineCap.value) || 12);
-      dynamicOnlineCap = dynamicOnlineCap + 1 >= cap ? 0 : dynamicOnlineCap + 1;
-      if (!dynamicOnlineCap)
-        addLog("", "系统", "在线上限已恢复到配置值", "info");
+      dynamicOnlineCap = 0;
+      addLog("", "系统", `在线上限已恢复到配置值 ${cap}`, "info");
     }
     const taskRunning = Boolean(runtimeCoordinator.snapshot().taskRunning);
     if (prevTaskRunning && !taskRunning)
@@ -3053,6 +3060,11 @@ onMounted(() => {
 });
 
 // 参数变化时落盘，刷新后不用重新调
+// 用户调整「在线上限」时清掉熔断期的临时收缩，以新配置为准
+watch(onlineCap, () => {
+  dynamicOnlineCap = 0;
+});
+
 watch(
   [
     autoContinue,
