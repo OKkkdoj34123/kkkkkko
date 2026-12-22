@@ -1,0 +1,90 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+docker/**/*.docker
+docker/**/*.zip
+docker/**/*.tar
+docker/**/*.tar.gz
+docker/**/*.tgz
+
+
+# Production builds
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# IDE
+# 同步vscode工作空间的配置
+# .vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+logs
+*.log
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Coverage directory used by tools like istanbul
+coverage/
+
+# nyc test coverage
+.nyc_output
+
+# Dependency directories
+jspm_packages/
+
+# Optional npm cache directory
+.npm
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# Local cache
+.cache/
+
+# Temporary folders
+tmp/
+temp/
+
+*.bat
+*.exe
+node_modules/
+dist.zip
+*.bin
+bin/
+server/config.json
+
+# Local backup files
+*.bak
+*.before_kick_reconnect.bak
+# Local maintenance artifacts (keep backups locally)
+/patch_backups/
+/_patch_backups/
+/.patch_backups/
+/patch_maintenance_foundation_*.py
+/.maintenance_foundation_patch.lock
