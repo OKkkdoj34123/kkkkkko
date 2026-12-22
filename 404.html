@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><title>正在跳转…</title></head>
+<body>
+<script>
+(function () {
+  var l = window.location;
+  var parts = l.pathname.split('/');
+  var base = parts.slice(0, 2).join('/');
+  var rest = parts.slice(2).join('/');
+  var target = base + '/?/' + rest;
+  if (l.search) target += '&' + l.search.slice(1);
+  l.replace(target + l.hash);
+})();
+</script>
+</body>
+</html>
