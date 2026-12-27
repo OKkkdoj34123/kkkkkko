@@ -1,6 +1,44 @@
 # 项目维护流程
 
-更新于 2026-12-25。本页记录项目维护与补丁流程。
+更新于 2026-12-27。本页记录项目维护与补丁流程。
+
+## 俱乐部周购和月赛兑换 CLUB_SHOP_20261227
+
+在项目根目录运行 `python patch_club_shop_20261227.py --check`。可用 `--diff` 预览，无参数先备份后安装。回退使用 `--restore latest`，保留浏览器记录。回退源码不会撤销已完成的游戏内购买。更新执行端时重新构建并刷新网页。
+
+自动周计划已启用的批次会按缺省开关参加周一和周日晚间周购，可在「批次任务配置」里逐批关闭。新规则使用原有本地配置键和执行记录。旧任务无需重建。月赛助威与补领独立使用 1038，已保存的月赛助威自建任务也会执行。无需叠加单品计划。原资源页两个单品按钮逻辑不变。
+
+专项检查运行 `node scripts/maintenance/test.mjs club-shop`。周计划改动另运行 `pnpm test:schedule`，全量检查运行 `pnpm verify`。周计划沿用页面运行、分组绑定与 Web Locks 条件。请求不明时先核对实际余额、商品次数和奖励，避免盲目重试。
+
+## 自建定时月赛助威 WAR_GUESS_SCHEDULE_20261227
+
+运行 `python patch_war_guess_schedule_20261227.py --check` 预检，`--diff` 预览，无参数备份后安装。自动识别已装 WAR_GUESS_REWARDS_20261227 的本地源码以及原始 main e1dc4304。还原使用 `--restore latest`，恢复到这次安装前的版本。回退前停用对应计划，操作不会撤销游戏内助威或兑换。
+
+新增自建定时任务，单独选择月度里的月赛助威和账号。浏览器使用北京时间时，可设每天 10:00 或 Cron `0 10 * * *`。以实际月赛日判断，非赛日跳过。保持执行端页面开启，避免多个设备同时执行。邮件晚到可使用原手动补领。
+
+测试用 `node scripts/maintenance/test.mjs war-guess`、`pnpm test:schedule` 和 `pnpm verify`。定时任务白名单、账号快照和连接清理仅为新增任务扩展，保持手动弹窗及其他定时任务原有逻辑。定时任务使用上一版连接保护及领兑模块。
+
+## 月赛助威邮件和兑换 WAR_GUESS_REWARDS_20261227
+
+运行 `python patch_war_guess_rewards_20261227.py --check`，可用 `--diff` 查看改动。无参数运行先备份再安装，`--restore latest` 恢复安装前的源码，不撤销游戏操作，也不清除本地记录。
+
+专项验证为 `node scripts/maintenance/test.mjs war-guess`，全量验证为 `pnpm verify`。实际日志先买商品 8 再买 7，补丁按用户列出的顺序先 7 再 8。回包的角色或物品 ID 为 0 时，采用独立角色读取和道具表键。增量不能当作完整背包。
+
+WebSocket 补登记 `legion_storegoodslist`。仅月赛执行器显式传入检查函数的请求检查队列时效和回包匹配，保留原盐场报名检查及日常收信、商店 1 和 6 的调用方式。验证时在月赛已满 20 次、邮件迟到、余额不足和商品已购情况下核对日志及实际库存。
+
+## 团长盐场报名 BATCH_SALT_SIGNUP_20261226
+
+项目根目录运行 `python patch_salt_signup_20261226.py --check`，无参数执行会先备份再安装。可加 `--diff` 预览，或加 `--restore latest` 恢复。还原源码不会取消游戏内报名或删除浏览器的记录，回退前请停用该自建计划。
+
+运行 `node scripts/maintenance/test.mjs salt-signup`、`pnpm test:schedule`、`pnpm verify`。共享 WebSocket 仅对 `legion_signup` 增加发送前复核、超时移除未发项及回执匹配。未发送就取消可再次手动发起，结果不明时仅回查。请勿把错误码 2300280 或 2300290 单独解释为成功。
+
+首次在活动页确认当日开放后，选一个团长手动报名，核对游戏状态和二次执行日志。设备使用北京时间时，单独新建周六 10:00 的 Cron 计划 `0 10 * * 6`，只勾选对应团长和「盐场报名」。本任务需单独勾选。保持页面运行且仅安排一个执行端。
+
+## 按选择导出身份牌（2026-12-26）
+
+在项目根目录运行 `python patch_identity_export_20261226.py --check`。可用 `--diff` 预览，无参数或 `--apply` 备份后安装，`--restore latest` 按备份还原。备份保存在 `_patch_backups/BATCH_IDENTITY_EXPORT_20261226/`。切换版本前请暂停批量任务。脚本只更新本地源码、回归测试和维护记录，不改浏览器资料或远端仓库。
+
+运行 `node scripts/maintenance/test.mjs identity-export` 和 `pnpm verify`。实机可先勾选两个账号，核对 Excel 只有这两个账号，再用相同数据与游戏功能中的全量导出比较。当前测试使用模拟连接，浏览器中核对了实际下载的三张表。
 
 ## 换皮闯关槽 1 增量 SKIN_SLOT1_20261225
 

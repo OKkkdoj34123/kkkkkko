@@ -1,5 +1,9 @@
 {
   "entrypoints": [
+    "src/utils/batch/tasksIdentityExport.js",
+    "src/utils/identityExport.js",
+    "src/utils/identityExcel.js",
+    "src/components/cards/IdentityExportCard.vue",
     "src/utils/batch/tasksTower.js",
     "src/utils/batch/skinChallenge261225.js",
     "src/utils/batch/tasksCampChallenge.js",
@@ -26,6 +30,13 @@
     "src/utils/batch/taskResult.js",
     "src/utils/dailyTaskRunner.js",
     "src/utils/batch/warGuessSchedule.js",
+    "src/utils/batch/warGuessRewards.js",
+    "src/utils/batch/clubShop.js",
+    "src/utils/batch/tasksClubShop.js",
+    "src/utils/autoSchedule/planGenerator.js",
+    "test/fixtures/club-shop-20261227.json",
+    "src/utils/batch/tasksScheduledWarGuess.js",
+    "test/fixtures/war-guess-mail-20261227.json",
     "src/utils/batch/retiredActivities.js",
     "src/utils/batch/tasksHangUp.js",
     "src/views/TokenImport/singlebin.vue",
@@ -61,6 +72,7 @@
     "src/components/Batch/AutoWeeklyPanel.vue",
     "src/utils/batch/tasksToken.js",
     "src/utils/batch/tasksBonfire.js",
+    "src/utils/batch/tasksSaltSignup.js",
     "src/components/Batch/ConfigExportDialog.vue",
     "src/utils/binConfigArchive.js",
     "src/utils/tokenRefreshSource.js",
@@ -86,6 +98,9 @@
     "src/components/Batch/SaltTestDiagnosticsPanel.vue"
   ],
   "groups": {
+    "identity-export": [
+      "test/identityExport.test.js"
+    ],
     "salt": [
       "test/saltDynamicEvidence.test.js",
       "test/saltNavigation.test.js",
@@ -105,6 +120,9 @@
       "test/batchCardsAndDist.test.js"
     ],
     "schedule": [
+      "test/clubShop.test.js",
+      "test/scheduledWarGuess.test.js",
+      "test/saltSignup.test.js",
       "test/scheduleClaim.test.js",
       "test/autoSchedule.test.js",
       "test/autoScheduleRuntime.test.js",
@@ -134,8 +152,24 @@
       "test/apexGuess.test.js",
       "test/apexRules.test.js"
     ],
+    "salt-signup": [
+      "test/saltSignup.test.js"
+    ],
     "bonfire": [
       "test/bonfireSignup.test.js"
+    ],
+    "club-shop": [
+      "test/clubShop.test.js",
+      "test/scheduledWarGuess.test.js",
+      "test/warGuessRewards.test.js",
+      "test/autoSchedule.test.js",
+      "test/autoScheduleRuntime.test.js"
+    ],
+    "war-guess": [
+      "test/clubShop.test.js",
+      "test/scheduledWarGuess.test.js",
+      "test/warGuessSchedule.test.js",
+      "test/warGuessRewards.test.js"
     ],
     "daily-fixes": [
       "test/dailyNormalResponses.test.js",
